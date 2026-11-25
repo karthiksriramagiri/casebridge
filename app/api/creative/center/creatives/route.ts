@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { adAccounts, type AdAccount } from '@/app/_metrics/ad-accounts'
+import { metaFetchAll, startBudget, type MetaBudget } from '@/lib/meta-fetch'
 import { parseAdName } from '@/app/_metrics/ad-meta'
 import { firmOf } from '@/app/_metrics/firms'
 import { creativeDay } from '@/lib/creative-day'
@@ -26,6 +27,19 @@ import { creativeDay } from '@/lib/creative-day'
 const BASE = 'https://graph.facebook.com/v25.0'
 
 export const dynamic = 'force-dynamic'
+/* The platform has to allow more than the budget below, or it kills the
+   request before the route can answer with what it managed to read. */
+export const maxDuration = 120
+
+/* One deadline for the whole request, well inside maxDuration so there is
+   room left to build and serialise the answer. Every Meta call draws from
+   it; pagination stops when it runs low.
+
+   Sized from the measured cost of a full read — six pages at eight or nine
+   seconds, plus the status sweeps alongside it — with room to spare. This
+   is the slow path: a normal page load is served from the day's snapshot in
+   under a second and never comes here. */
+const REQUEST_BUDGET_MS = 90_000
 
 const FIELDS = [
   'ad_id', 'ad_name', 'adset_id', 'adset_name', 'campaign_id', 'campaign_name',
@@ -53,43 +67,27 @@ function isoDay(d: Date) {
   return creativeDay(d)
 }
 
-async function metaGet(url: string) {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 25000)
-  try {
-    const res = await fetch(url, { next: { revalidate: 300 }, signal: ctrl.signal })
-    const json = await res.json()
-    if (!res.ok || json?.error) {
-      return { data: [], error: json?.error?.message || `HTTP ${res.status}` }
-    }
-    return json
-  } catch (err) {
-    return { data: [], error: (err as Error).message }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 /** Follows paging.next. A 30-day daily series over a busy account runs past
-    one page, and a truncated series silently shortens every trend. */
-async function metaAll(token: string, path: string, params: Record<string, string>, maxPages = 12) {
+    one page, and a truncated series silently shortens every trend. Bounded
+    by the request's budget rather than by a per-call timeout — see
+    lib/meta-fetch for why that distinction is the whole bug. */
+async function metaAll(
+  budget: MetaBudget,
+  token: string,
+  path: string,
+  params: Record<string, string>,
+  maxPages = 12,
+  label = 'insights',
+) {
   const url = new URL(`${BASE}${path}`)
   url.searchParams.set('access_token', token)
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
-
-  const out: any[] = []
-  let next: string | null = url.toString()
-  let pages = 0
-  let error: string | null = null
-
-  while (next && pages < maxPages) {
-    const json: any = await metaGet(next)
-    if (json.error) { error = json.error; break }
-    out.push(...(json.data || []))
-    next = json.paging?.next ?? null
-    pages++
-  }
-  return { data: out, error, truncated: !!next }
+  /* The 30-day daily sweep is the heaviest call the center makes and
+     routinely needs more than a default slice. Given most of the budget on
+     the first attempt, because a retry of a query that is simply big will
+     be just as big the second time; the budget still caps the pair. */
+  const perCallMs = label === 'insights' ? 22_000 : 12_000
+  return metaFetchAll(url.toString(), { budget, maxPages, label, perCallMs })
 }
 
 /* Budgets, and whether the thing is actually switched on.
@@ -103,11 +101,11 @@ async function metaAll(token: string, path: string, params: Record<string, strin
    ad left ON inside a paused ad set reports ADSET_PAUSED, which is the truth
    about delivery. Only ACTIVE means it is running; PAUSED, ADSET_PAUSED,
    CAMPAIGN_PAUSED, ARCHIVED and the review states all mean it is not. */
-async function budgetsFor(acct: AdAccount) {
+async function budgetsFor(budget: MetaBudget, acct: AdAccount) {
   const [adsets, campaigns, ads] = await Promise.all([
-    metaAll(acct.token, `/${acct.id}/adsets`, { fields: 'id,daily_budget,effective_status', limit: '500' }, 6),
-    metaAll(acct.token, `/${acct.id}/campaigns`, { fields: 'id,daily_budget', limit: '500' }, 6),
-    metaAll(acct.token, `/${acct.id}/ads`, { fields: 'id,effective_status', limit: '500' }, 12),
+    metaAll(budget, acct.token, `/${acct.id}/adsets`, { fields: 'id,daily_budget,effective_status', limit: '500' }, 6, 'adsets'),
+    metaAll(budget, acct.token, `/${acct.id}/campaigns`, { fields: 'id,daily_budget', limit: '500' }, 6, 'campaigns'),
+    metaAll(budget, acct.token, `/${acct.id}/ads`, { fields: 'id,effective_status', limit: '500' }, 12, 'ads'),
   ])
   const toDollars = (v: any) => (v != null ? num(v) / 100 : 0)
   const byAdset: Record<string, number> = {}
@@ -125,6 +123,7 @@ async function budgetsFor(acct: AdAccount) {
 
 /** Ask Meta. One call per account, the window ending today. */
 async function fetchLive(days: number) {
+  const budget = startBudget(REQUEST_BUDGET_MS)
   const until = new Date()
   const since = new Date()
   since.setDate(since.getDate() - (days - 1))
@@ -137,14 +136,25 @@ async function fetchLive(days: number) {
   const perAccount = await Promise.all(
     accounts.map(async (acct) => {
       const [insights, budgets] = await Promise.all([
-        metaAll(acct.token, `/${acct.id}/insights`, {
+        metaAll(budget, acct.token, `/${acct.id}/insights`, {
           fields: FIELDS,
           level: 'ad',
           time_increment: '1',
           time_range: JSON.stringify({ since: isoDay(since), until: isoDay(until) }),
-          limit: '1000',
-        }),
-        budgetsFor(acct),
+          /* Not 1000. A 30-day daily series for an account this size is
+             about eleven hundred rows, and asking Meta for them in one page
+             makes it think for thirty seconds and then answer "An unknown
+             error occurred" — its way of saying the page was too big. The
+             account had simply grown past what the old limit could serve,
+             which is why this started failing without anything changing.
+
+             At 200 each page comes back in eight or nine seconds and the
+             read completes. Pagination is bounded by the request budget, so
+             more pages cannot turn into a longer request than the deadline
+             allows. */
+          limit: '200',
+        }, 20),
+        budgetsFor(budget, acct),
       ])
 
       /* Group the per-day rows under their ad. Meta emits one row per ad per
@@ -352,6 +362,54 @@ export async function GET(req: NextRequest) {
         ...payload, day, locked: false, lockAvailable: true,
         snapshot: { day, takenAt: new Date().toISOString(), ads: payload.creatives.length },
       })
+    }
+  }
+
+  /* An account Meta would not answer for is filled from the last good copy
+     rather than left out.
+
+     This is the case that actually happens. One account answers in a second
+     and the other times out, and the old behaviour was to return the half
+     that worked plus a sentence about an aborted operation — so the table
+     lost a third of its rows with no indication which third, and every
+     total silently shrank. The saved figures for the missing account are
+     hours old at worst; a missing account is wrong by all of it.
+
+     Accounts are filled individually, so a live account stays live. */
+  const failed = (payload.accounts ?? []).filter((a: any) => a.error)
+  if (supa && failed.length > 0) {
+    const { data: fallback } = await supa
+      .from(SNAPSHOT_TABLE)
+      .select('day, payload, ad_count, taken_at')
+      .lte('day', day)
+      .order('day', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    const saved = (fallback?.payload as any)?.creatives as any[] | undefined
+    if (saved?.length) {
+      const missing = new Set(failed.map((a: any) => a.key))
+      const filled = saved.filter((c) => missing.has(c.account))
+      if (filled.length > 0) {
+        const names = failed.map((a: any) => a.label).join(', ')
+        return NextResponse.json({
+          ...payload,
+          creatives: [...payload.creatives, ...filled].sort((a, b) => {
+            const spend = (c: any) => c.daily.reduce((t: number, d: any) => t + d.spend, 0)
+            return spend(b) - spend(a)
+          }),
+          day,
+          locked: isPast,
+          lockAvailable: true,
+          snapshot: { day: fallback!.day, takenAt: fallback!.taken_at, ads: fallback!.ad_count },
+          /* Named apart from `error` on purpose. `error` means the page is
+             missing something; this means it has everything, and part of it
+             is not from this minute. */
+          stale: true,
+          staleReason: `${names} did not answer, so those rows are from the last saved read`,
+          error: null,
+        })
+      }
     }
   }
 

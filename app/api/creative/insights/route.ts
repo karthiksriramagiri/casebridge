@@ -4,6 +4,7 @@ import { computeDelta, healthVerdict, creativeVerdict } from '@/app/_metrics/ben
 import { firmOf } from '@/app/_metrics/firms'
 import { parseAdName } from '@/app/_metrics/ad-meta'
 import { adAccounts, type AdAccount } from '@/app/_metrics/ad-accounts'
+import { metaFetch, startBudget, type MetaBudget } from '@/lib/meta-fetch'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    Ad-level insights for the two analysis views.
@@ -22,6 +23,14 @@ import { adAccounts, type AdAccount } from '@/app/_metrics/ad-accounts'
 const BASE = 'https://graph.facebook.com/v25.0'
 
 export const dynamic = 'force-dynamic'
+/* Room for the budget below to run out before the platform intervenes. */
+export const maxDuration = 60
+
+/* One deadline for the request, not one per call. A maximum-range read with
+   trend fans out across both accounts and then one call per ad for the
+   thumbnails; capping each of those at 25 seconds bounded none of them
+   together. See lib/meta-fetch. */
+const REQUEST_BUDGET_MS = 40_000
 
 /* Meta only returns the identifiers that belong to the level being queried —
    asking for ad_name at adset level errors rather than aggregating — so the
@@ -52,28 +61,18 @@ function fieldsFor(level: Level) {
   return [f.id, f.name, ...f.extra, ...METRIC_FIELDS].join(',')
 }
 
-async function fetchMeta(token: string, path: string, params: Record<string, string>) {
-  if (!token) return { data: [] }
+async function fetchMeta(
+  budget: MetaBudget,
+  token: string,
+  path: string,
+  params: Record<string, string>,
+  label = 'insights',
+) {
+  if (!token) return { data: [], error: null }
   const url = new URL(`${BASE}${path}`)
   url.searchParams.set('access_token', token)
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
-
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 25000)
-  try {
-    const res = await fetch(url.toString(), { next: { revalidate: 300 }, signal: ctrl.signal })
-    const json = await res.json()
-    if (!res.ok || json?.error) {
-      console.error('[creative:insights] Meta error', json?.error?.message || res.status)
-      return { data: [], error: json?.error?.message || `HTTP ${res.status}` }
-    }
-    return json
-  } catch (err) {
-    console.error('[creative:insights] Meta fetch failed', (err as Error).message)
-    return { data: [], error: (err as Error).message }
-  } finally {
-    clearTimeout(timer)
-  }
+  return metaFetch(url.toString(), { budget, label })
 }
 
 /** Meta's ?ids= form takes 50 at a time. */
@@ -227,15 +226,17 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ads: [], level, error: 'No Meta ad account is configured.', accounts: [] })
   }
 
+  const budget = startBudget(REQUEST_BUDGET_MS)
+
   const perAccount = await Promise.all(accounts.map(async (acct: AdAccount) => {
     const [rangeRes, dailyRes, todayRes] = await Promise.all([
-      fetchMeta(acct.token, `/${acct.id}/insights`, {
+      fetchMeta(budget, acct.token, `/${acct.id}/insights`, {
         fields: FIELDS, ...dateParam, level, limit: '500',
       }),
       // Always 14 days, independent of the selected range: the trend baseline
       // has to be stable, or switching the date picker would change the verdict.
       wantTrend
-        ? fetchMeta(acct.token, `/${acct.id}/insights`, {
+        ? fetchMeta(budget, acct.token, `/${acct.id}/insights`, {
             fields: FIELDS, date_preset: 'last_14d', level,
             time_increment: '1', limit: '1000',
           })
@@ -243,7 +244,7 @@ export async function GET(req: NextRequest) {
       /* Today on its own. Nothing else can answer "is this still running" — a
          creative paused three days ago still carries seven days of spend in the
          selected range and looks alive in every column. */
-      fetchMeta(acct.token, `/${acct.id}/insights`, {
+      fetchMeta(budget, acct.token, `/${acct.id}/insights`, {
         fields: [ids.id, 'spend', 'impressions'].join(','),
         date_preset: 'today', level, limit: '500',
       }),
@@ -281,10 +282,16 @@ export async function GET(req: NextRequest) {
        the URL gets upgraded silently — which is why thumbnails resolved for one
        account and came back empty for the other. Individual lookups work on
        every version, and each is separately cacheable. */
+    /* Thumbnails are the one part of this worth abandoning. They are one
+       call per ad, so on a wide range they are most of the request — and a
+       table of numbers with no picture is still the table, while a request
+       killed for taking too long is nothing at all. If the budget is spent,
+       the rows go out without them. */
     await Promise.all(
       chunk(adIds, 25).map(async group => {
+        if (budget.expired()) return
         await Promise.all(group.map(async adId => {
-          const res = await fetchMeta(acct.token, `/${adId}`, { fields: CREATIVE_FIELDS })
+          const res = await fetchMeta(budget, acct.token, `/${adId}`, { fields: CREATIVE_FIELDS }, 'creative')
           const c = (res as any)?.creative
           if (!c) return
           const oss = c.object_story_spec ?? {}

@@ -193,7 +193,7 @@ function namesOf(signed: { name: string }[]): string | undefined {
 }
 
 export function AnalysisView() {
-  const { creatives, killedIds, watch, kill, addToWatch, addToKill, relaunch, addAssignment, assignments, accounts, loading, loadError, hasOutcomes, adsetTotals, today, launchDay } = useStore()
+  const { creatives, killedIds, watch, kill, addToWatch, addToKill, relaunch, addAssignment, assignments, accounts, loading, loadError, staleReason, hasOutcomes, adsetTotals, today, launchDay } = useStore()
   const [range, setRange] = useState<RangeKey>('today')
   const [query, setQuery] = useState('')
   const [account, setAccount] = useState('all')
@@ -448,6 +448,15 @@ export function AnalysisView() {
         {loadError && (
           <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
             {loadError}
+          </p>
+        )}
+        {/* Figures that are real but not current. Amber rather than red, and
+            worded as what it is: the table below is the last good read, not
+            a live one, and acting on it is a judgement call rather than a
+            mistake. Without this the fallback would be a silent lie. */}
+        {staleReason && !loadError && (
+          <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-700 dark:text-amber-500">
+            Showing the last saved figures — {staleReason}. Press Refresh to try Meta again.
           </p>
         )}
 

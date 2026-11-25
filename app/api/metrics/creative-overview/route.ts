@@ -2,6 +2,12 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { ghlFetch, readGhlLimits, GhlQuotaError } from '@/lib/ghl-pipelines'
 
+/* The GHL sweep behind the outcome columns runs to twenty pages a pipeline
+   across several pipelines, which on a cold cache is the better part of a
+   minute. Without this the platform's default cut it off mid-sweep, and the
+   Creative Center sat waiting on a request that was never going to answer. */
+export const maxDuration = 60
+
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!

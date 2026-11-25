@@ -233,6 +233,8 @@ type Store = {
   angles: string[]
   loading: boolean
   loadError: string | null
+  /** Why the figures are a saved copy, when they are. Null when live. */
+  staleReason: string | null
   /* ── The day the whole center is looking at ──────────────────────────
      One value, shared by every page, because the numbers and the boards
      have to agree on what day it is. Moving the day nav on the kill list
@@ -506,6 +508,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<AccountInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /* Set when the figures on screen are a saved copy rather than a live read.
+     Distinct from loadError: there is data, it is just not from now. */
+  const [staleReason, setStaleReason] = useState<string | null>(null)
   /* Whether the GHL sweep has landed. Meta cannot answer who signed — a
      column of zeroes reads as fact, so the table blanks Signed and CPA while
      this is false. */
@@ -609,12 +614,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLoading(true)
     const url = `/api/creative/center/creatives?days=30&day=${day}${dayTick ? '&refresh=1' : ''}`
     fetch(url)
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`The server answered ${r.status}`))))
       .then((d) => {
         if (!live) return
-        setMetaAds(d.creatives ?? [])
-        setAccounts(d.accounts ?? [])
+        const rows = d.creatives ?? []
+        /* A refresh that comes back empty leaves the table alone.
+
+           It used to assign whatever arrived, so a five-minute auto-refresh
+           landing during a Meta blip wiped a table somebody was reading —
+           mid-meeting, with no way to get it back but another refresh and
+           better luck. An empty answer is not news that every ad stopped
+           existing; it is news that the read failed. Keep the rows, say so
+           above them. The one case that must still empty the table is a
+           past day that was never written down, which `missing` names. */
+        if (rows.length > 0 || d.missing) setMetaAds(rows)
+        if (d.accounts?.length) setAccounts(d.accounts)
         setLoadError(d.error ?? null)
+        setStaleReason(d.stale ? (d.staleReason ?? 'Meta did not answer') : null)
         setSnapshot(d.snapshot ?? null)
         setDayMissing(!!d.missing)
         setLockAvailable(d.lockAvailable !== false)
@@ -1263,6 +1279,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     angles,
     loading,
     loadError,
+    staleReason,
     hasOutcomes,
     day,
     setDay,
