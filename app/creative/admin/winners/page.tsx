@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, RotateCcw, Send, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/app/creative/_ui/button'
 import { EmptyState, matchesQuery, PageHeader, Pill, SearchBox, Thumb } from '@/app/creative/_components/admin/shared'
+import { PlayableThumb } from '@/app/creative/_components/admin/creative-player'
 import { adsetDupeTags, adsetKey, adsetTotalsFor, isDelivering, parseCreativeName, pct, totalsFor, usd, WINNER_ADSET_CPL } from '@/app/creative/_lib/metrics'
 import { buildDoubleDowns, doubleDownAdset, doubleDownTarget, knownCreativeNames, nextDoubleDownName } from '@/app/creative/_lib/double-down'
 import { useExpanded } from '@/app/creative/_lib/use-expanded'
@@ -301,7 +302,14 @@ export default function WinnersPage() {
                           const next = nextNameFor(c)
                           return (
                             <li key={c.id} className="flex flex-wrap items-center gap-3 py-2.5 pl-12 pr-4">
-                              <Thumb c={c} />
+                              {/* Playable, as in Creative Analysis. A winner is
+                                  the one row where "what is actually in this
+                                  cut" gets asked most, and the thumbnail is
+                                  the first frame of an answer that happens
+                                  after it. */}
+                              <PlayableThumb c={c} title={c.convention || c.name} subtitle={g.adset}>
+                                <Thumb c={c} />
+                              </PlayableThumb>
                               <div className="flex min-w-0 flex-1 flex-col">
                                 <code className="truncate font-mono text-xs font-medium">{c.convention || c.name}</code>
                                 <p className="truncate text-xs text-muted-foreground">
