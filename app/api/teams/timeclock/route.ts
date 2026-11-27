@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as adminClient } from '@supabase/supabase-js'
-import { clockInIsLate, billableHoursForDay } from '@/lib/pay'
+import { clockInIsLate, billableHoursForDay, easternDay } from '@/lib/pay'
 
 const admin = adminClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   const user = await getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const date = new URL(req.url).searchParams.get('date') || new Date().toISOString().slice(0, 10)
+  const date = new URL(req.url).searchParams.get('date') || easternDay()
 
   const { data: entries, error } = await admin
     .from('time_entries')
@@ -71,15 +71,21 @@ export async function POST() {
   const user = await getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = easternDay()
 
-  // Check if already clocked in
+  /* Any open session blocks a new one, whatever day it was opened on.
+
+     This used to look only at today's rows, so a session left open the
+     night before was invisible and a second one opened on top of it. The
+     clock-out has never filtered by date — it closes whatever is open —
+     and the two halves disagreeing is what let a rep hold two at once. */
   const { data: open } = await admin
     .from('time_entries')
     .select('id, clock_in')
     .eq('profile_id', user.id)
-    .eq('date', today)
     .is('clock_out', null)
+    .order('clock_in', { ascending: false })
+    .limit(1)
     .maybeSingle()
 
   if (open) return NextResponse.json({ error: 'Already clocked in', entry: open }, { status: 409 })

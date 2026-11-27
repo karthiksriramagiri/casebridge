@@ -115,25 +115,75 @@ export function currentPayPeriodStart(now = new Date()): Date {
   return prev ?? dates[0]
 }
 
+/* The Eastern calendar date, which is the day a shift belongs to.
+
+   The timeclock stamped `date` with `new Date().toISOString().slice(0,10)`,
+   which is UTC. From 7 PM Eastern onwards UTC has already turned over, so
+   an evening session was filed under tomorrow: Camilo's Friday 9:18 PM sat
+   on Saturday's row, under Saturday's total, beside Saturday's morning
+   shift. On the paycheck the two read as one day holding overlapping
+   sessions, because the page shows the time and not the date.
+
+   Eastern because that is the day every other pay rule here is written
+   against — the shift start hours, the lateness window, the pay period
+   boundaries. */
+export function easternDay(at: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(at)
+}
+
 /** Format a date as "Fri Jun 13" */
 export function fmtPayDate(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
 }
 
-/**
- * Given an array of { clock_in, clock_out } entries for ONE day,
- * returns billable hours applying:
- *   - ignore sessions < 0.05h
- *   - floor each session to nearest 0.05h
- */
+/* Billable hours for ONE day's entries.
+
+   Overlapping sessions are merged before anything is counted. Nobody is on
+   the clock twice at once, and the old behaviour summed each entry on its
+   own: a rep who clocked in at 6:01 AM, left that session open, and clocked
+   in again at 9:18 PM for an hour was paid for both — the hour inside the
+   long session counted a second time. One day of Camilo's read 17.50h
+   against 16.48h actually worked, and the firm paid the difference.
+
+   Merging rather than rejecting the second entry, because the overlap is
+   not always the shorter one being wrong: two genuine sessions can abut or
+   overlap by a minute after a reconnect, and the honest answer is the union
+   of the time covered, not a choice between them.
+
+   The rules that were there still apply, now per merged span:
+     - ignore anything under 0.05h
+     - floor to the nearest 0.05h
+*/
 export function billableHoursForDay(entries: { clock_in: string; clock_out: string | null }[], nowMs = Date.now()): number {
+  const spans = entries
+    .map((e) => ({
+      start: new Date(e.clock_in).getTime(),
+      end: e.clock_out ? new Date(e.clock_out).getTime() : nowMs,
+    }))
+    /* A session that ends before it starts is not a negative amount of
+       work; it is a broken row, and it must not shorten the day by being
+       merged into one. */
+    .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+    .sort((a, b) => a.start - b.start)
+
+  const merged: { start: number; end: number }[] = []
+  for (const s of spans) {
+    const last = merged[merged.length - 1]
+    /* `<=` so sessions that merely touch — one clocking out at the instant
+       the next clocks in — become one span rather than two that each lose
+       up to three minutes to the floor below. */
+    if (last && s.start <= last.end) last.end = Math.max(last.end, s.end)
+    else merged.push({ ...s })
+  }
+
   let total = 0
-  for (const e of entries) {
-    const endMs = e.clock_out ? new Date(e.clock_out).getTime() : nowMs
-    const rawHours = Math.max(0, (endMs - new Date(e.clock_in).getTime()) / 3_600_000)
-    if (rawHours < 0.05) continue              // ignore tiny sessions
-    const floored = Math.floor(rawHours / 0.05) * 0.05
-    total += floored
+  for (const m of merged) {
+    const rawHours = (m.end - m.start) / 3_600_000
+    if (rawHours < 0.05) continue
+    total += Math.floor(rawHours / 0.05) * 0.05
   }
   return Math.round(total * 1000) / 1000
 }
