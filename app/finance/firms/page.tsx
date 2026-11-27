@@ -3,13 +3,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usd, pct, num } from '../_components/fmt'
+import { DEFAULT_REPLACEMENT_WINDOW_DAYS } from '@/lib/pay'
 
 /* Every client firm. Each opens onto its invoices, and an invoice opens onto
    its own P&L — the same three steps as before, in the new theme. */
 
 const BLANK = {
   name: '', slug: '', case_value: '', meta_account_id: 'act_788484706914452',
-  replacement_window_days: '14',
+  /* The standard window, not 14. This form defaulted to 14 while the pay
+     code's own default was 28, so a firm added here and never edited paid
+     its closers a fortnight early — which is how Jacoby & Meyers came to
+     sit on 14 and put nineteen cases on the wrong cheque. One constant,
+     imported, so the two cannot drift apart again. */
+  replacement_window_days: String(DEFAULT_REPLACEMENT_WINDOW_DAYS),
 }
 
 export default function FirmsPage() {
@@ -41,7 +47,7 @@ export default function FirmsPage() {
       body: JSON.stringify({
         ...f,
         case_value: f.case_value ? Number(f.case_value) : null,
-        replacement_window_days: Number(f.replacement_window_days) || 14,
+        replacement_window_days: Number(f.replacement_window_days) || DEFAULT_REPLACEMENT_WINDOW_DAYS,
       }),
     })
     const d = await res.json().catch(() => ({}))

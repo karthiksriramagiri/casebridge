@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { tokenForAccount } from '@/app/_metrics/ad-accounts'
 import { createClient } from '@supabase/supabase-js'
+import { DEFAULT_REPLACEMENT_WINDOW_DAYS } from '@/lib/pay'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -653,7 +654,7 @@ export async function GET(request: NextRequest) {
     .filter((l: any) => (l.case_status || 'e_signed').toLowerCase() !== 'replacement')
     .reduce((s: number, l: any) => s + (l.victim_count || 1), 0)
 
-  const replacementDays = firm.replacement_window_days ?? 14
+  const replacementDays = firm.replacement_window_days ?? DEFAULT_REPLACEMENT_WINDOW_DAYS
   let allFirmLeads = (allFirmLeadsRes.data || []) as any[]
   if (allFirmLeadsRes.error) {
     console.error('ghl_leads firm list error:', allFirmLeadsRes.error.message)
