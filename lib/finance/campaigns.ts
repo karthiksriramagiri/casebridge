@@ -34,8 +34,14 @@ export const FIRM_CAMPAIGN_CODES: Record<string, string[]> = {
   jm: ['JM'],
   /* Bernard Law Group shares the Accident Support Desk account with Larry
      H. Parker, so the campaign code is the only thing separating the two
-     firms' spend. Getting this wrong bills one firm for the other's ads. */
-  blg: ['BLG'],
+     firms' spend. Getting this wrong bills one firm for the other's ads.
+
+     Both spellings. The firm is BLG in the firm list and its live campaign
+     is named "WA | BL | Leads | FS | ABO | 20260902" — and because a
+     segment has to match exactly, BLG never matched BL and the firm's own
+     advertising went unattributed. app/_metrics/firms.ts already carried
+     BL as an alias; this is the same fact, where finance reads it. */
+  blg: ['BLG', 'BL'],
   /* Archived firms, kept so historical spend still attributes if their
      campaigns are ever read again. */
   mca: ['MCA', 'GA_MCA'],

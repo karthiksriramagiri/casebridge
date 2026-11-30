@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { tokenForAccount } from '@/app/_metrics/ad-accounts'
+import { campaignCodesFor, codeInCampaign } from '@/lib/finance/campaigns'
 import {
   allocateDailyCost, allocateCommission, computeMargin, overlapDays,
   clipPeriod, prorateRevenue, clipDaily,
@@ -29,24 +30,33 @@ export const dynamic = 'force-dynamic'
 const BASE = 'https://graph.facebook.com/v25.0'
 const MISSING = /does not exist|schema cache/i
 
+/* Daily spend per CAMPAIGN, not per account.
+
+   This asked for `level=account`, which cannot say whose ad it was, so an
+   account carrying two firms had its whole total split between them by
+   invoice count. Bernard Law shares the Accident Support Desk account with
+   Larry H. Parker and was charged half of everything that ran in it:
+   $42,696 against $11,134 of its own advertising, turning a profitable
+   invoice into a $10,936 loss. The campaign name is the only thing that
+   knows the difference, so it is what gets read. */
 async function metaDaily(accountId: string, since: string, until: string) {
   const token = tokenForAccount(accountId)
-  if (!token) return [] as { date: string; spend: number }[]
+  if (!token) return [] as { date: string; spend: number; campaign: string }[]
   const url = new URL(`${BASE}/${accountId}/insights`)
   url.searchParams.set('access_token', token)
-  url.searchParams.set('fields', 'spend')
-  url.searchParams.set('level', 'account')
+  url.searchParams.set('fields', 'spend,campaign_name')
+  url.searchParams.set('level', 'campaign')
   url.searchParams.set('time_increment', '1')
   url.searchParams.set('time_range', JSON.stringify({ since, until }))
   url.searchParams.set('limit', '500')
-  const out: { date: string; spend: number }[] = []
+  const out: { date: string; spend: number; campaign: string }[] = []
   let next: string | null = url.toString()
   let pages = 0
   while (next && pages < 12) {
     const res: any = await fetch(next, { cache: 'no-store' }).then(r => r.json()).catch(() => null)
     if (!res || res.error) break
     for (const r of res.data ?? []) {
-      out.push({ date: r.date_start, spend: Number(r.spend) || 0 })
+      out.push({ date: r.date_start, spend: Number(r.spend) || 0, campaign: r.campaign_name ?? '' })
     }
     next = res.paging?.next ?? null
     pages++
@@ -171,7 +181,7 @@ export async function GET(req: NextRequest) {
     invoices[0]?.period.end ?? financeToday())
 
   const accountIds = [...new Set(firms.map(f => (f.meta_account_id || '').trim()).filter(Boolean))]
-  const dailyByAccount: Record<string, { date: string; spend: number }[]> = {}
+  const dailyByAccount: Record<string, { date: string; spend: number; campaign: string }[]> = {}
   await Promise.all(accountIds.map(async id => {
     dailyByAccount[id] = await metaDaily(id, spanStart, spanEnd)
   }))
@@ -212,6 +222,7 @@ export async function GET(req: NextRequest) {
   const spendAlloc: Record<string, number> = {}
   let spendUnallocated = 0
   let spendTotal = 0
+  let spendUnattributed = 0
   const sharedAccounts: string[] = []
   for (const accountId of accountIds) {
     const daily = clipDaily(dailyByAccount[accountId] ?? [], window)
@@ -222,12 +233,38 @@ export async function GET(req: NextRequest) {
        how $1.02M of real spend was reported as $5.5M. */
     const firmsOnAccount = firms.filter(f => (f.meta_account_id || '').trim() === accountId)
     if (firmsOnAccount.length > 1) sharedAccounts.push(accountId)
-    const firmIds = new Set(firmsOnAccount.map(f => f.id))
-    const own = invoices.filter(i => firmIds.has(i.firmId))
-    const a = allocateDailyCost(daily, own)
-    for (const [id, v] of Object.entries(a.byInvoice)) spendAlloc[id] = (spendAlloc[id] ?? 0) + v
-    spendUnallocated += a.unallocated
-    spendTotal += a.total
+
+    /* The campaign says whose it is. Checked against every firm rather than
+       only the ones on this account, so a campaign started in the wrong
+       account still reaches the firm that pays for it — the same rule the
+       Reporting Center applies, so the two cannot disagree. */
+    const byFirm: Record<string, { date: string; spend: number }[]> = {}
+    const unattributed: { date: string; spend: number }[] = []
+    for (const row of daily) {
+      const named = firms.find(f => codeInCampaign(row.campaign, campaignCodesFor(f.slug)))
+      if (named) (byFirm[named.id] ??= []).push({ date: row.date, spend: row.spend })
+      else unattributed.push({ date: row.date, spend: row.spend })
+    }
+
+    for (const [firmId, rows] of Object.entries(byFirm)) {
+      const a = allocateDailyCost(rows, invoices.filter(i => i.firmId === firmId))
+      for (const [id, v] of Object.entries(a.byInvoice)) spendAlloc[id] = (spendAlloc[id] ?? 0) + v
+      spendUnallocated += a.unallocated
+      spendTotal += a.total
+    }
+
+    /* Spend whose campaign names no firm. Still reported, still split the
+       old way across whoever was being invoiced that day — advertising that
+       belongs to nobody is a thing to fix, not a thing to hide. */
+    if (unattributed.length) {
+      const firmIds = new Set(firmsOnAccount.map(f => f.id))
+      const own = invoices.filter(i => firmIds.has(i.firmId))
+      const a = allocateDailyCost(unattributed, own)
+      for (const [id, v] of Object.entries(a.byInvoice)) spendAlloc[id] = (spendAlloc[id] ?? 0) + v
+      spendUnallocated += a.unallocated
+      spendTotal += a.total
+      spendUnattributed += a.total
+    }
   }
 
   // ── Per-invoice margin ────────────────────────────────────────────────
