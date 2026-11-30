@@ -61,13 +61,21 @@ export async function GET(req: NextRequest) {
   /* Each token in turn, because an ad belongs to exactly one account and
      only that account's token can read it. A caller that knows the account
      passes it and this is a single attempt. */
+  let lastRefusal: string | null = null
   for (const token of tokens) {
     if (!token) continue
     const adRes: any = await fetch(
       `${BASE}/${id}?fields=${encodeURIComponent(CREATIVE_FIELDS)}&access_token=${token}`,
       { cache: 'no-store' },
     ).then((r) => r.json()).catch(() => null)
-    if (!adRes || adRes.error) continue
+    if (!adRes || adRes.error) {
+      /* Kept so the last word on why is Meta's, not ours. An expired token
+         and an ad that does not exist both ended as "could not read that ad
+         with any configured token", which sent people looking at the player
+         when the answer was a credential nobody had renewed. */
+      if (adRes?.error?.message) lastRefusal = adRes.error.message
+      continue
+    }
 
     const videoId = pickVideoId(adRes.creative)
     /* An image ad is not a failure — it is an ad with no video, and the
@@ -96,5 +104,18 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  return NextResponse.json({ error: 'Could not read that ad with any configured token.' }, { status: 404 })
+  /* Meta's own words when it gave any, because the two causes need
+     different people: an expired session is a token to renew, anything else
+     is an ad to look up. */
+  if (lastRefusal && /session has expired|access token/i.test(lastRefusal)) {
+    const label = accountByKey(account)?.label ?? 'this ad account'
+    return NextResponse.json(
+      { error: `${label}'s Meta access has expired, so its ads cannot be opened. The token needs renewing.` },
+      { status: 503 },
+    )
+  }
+  return NextResponse.json(
+    { error: lastRefusal ?? 'Could not read that ad with any configured token.' },
+    { status: 404 },
+  )
 }
