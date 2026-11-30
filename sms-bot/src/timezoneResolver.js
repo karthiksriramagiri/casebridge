@@ -116,6 +116,7 @@ const FIRM_STATE_TAGS = {
   LHP_NR: "CA", // Larry H. Parker — PST
   EB_NR: "CA",  // Eisenberg Law Group PC — PST
   THL_NR: "GA", // The Herro Law Firm — EST
+  BL_NR: "WA",  // Bernard Law — PST
 };
 
 function normalizeState(value) {
