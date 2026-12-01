@@ -16,9 +16,13 @@
 
    Not Qualified and Signed/Sent are deliberately absent: one has been ruled
    out, the other is done. Pending Send and Replacement are absent too; they
-   are states the back office moves through, not conversations to have. */
+   are states the back office moves through, not conversations to have.
+
+   New Lead is absent as well. It was callable until now — fresh for its
+   first 48 hours and then on a rung of its own — and that is the one thing
+   the floor must not do: a lead nobody has dispositioned yet belongs to
+   whatever is working it first, not to the dialer. */
 export const CALLABLE_STAGES = [
-  'new lead',
   'appointment scheduled',
   'mia',
   'contract sent',
@@ -35,6 +39,26 @@ export function isCallableStage(stageName: string | null | undefined): boolean {
   return CALLABLE.has(String(stageName ?? '').trim().toLowerCase())
 }
 
+/* Stages that must never be dialled, checked again when a lead is handed out.
+
+   Not being in CALLABLE_STAGES already keeps a stage out of the sweep, and
+   for a stage that was never callable that is enough. It is not enough for
+   one a lead can move INTO: an attempt is planned against the stage a lead
+   was in when the sweep ran, and the row keeps that name afterwards. A lead
+   swept from Chase at nine and signed at ten still holds a pending Chase
+   attempt, so the floor would ring someone whose paperwork is already out.
+
+   Named rather than derived from CALLABLE_STAGES because the two answer
+   different questions: that list is what we go looking for, this is what we
+   refuse to dial even when we are already holding it. */
+export const NEVER_CALL_STAGES = ['new lead', 'pending send', 'signed/sent', 'not qualified', 'replacement'] as const
+
+const NEVER_CALL = new Set<string>(NEVER_CALL_STAGES)
+
+export function isNeverCallStage(stageName: string | null | undefined): boolean {
+  return NEVER_CALL.has(String(stageName ?? '').trim().toLowerCase())
+}
+
 // ─── The ladder ──────────────────────────────────────────────────────────────
 
 /* The order the floor works, highest first.
@@ -45,7 +69,6 @@ export function isCallableStage(stageName: string | null | undefined): boolean {
      mia                 a signed case that has gone dark
      contract sent       paperwork out, not back
      chase               qualified, working toward signature
-     new lead            never reached, now older than 48 hours
      follow up required  — and an appointment whose slot was missed
      no response         never picked up
 
@@ -57,7 +80,6 @@ export const RANK = {
   MIA:               700,
   CONTRACT_SENT:     600,
   CHASE:             500,
-  NEW_LEAD:          400,
   FOLLOW_UP:         300,
   NO_RESPONSE:       200,
 } as const
@@ -67,7 +89,6 @@ const STAGE_RANK: Record<string, number> = {
   'mia':                   RANK.MIA,
   'contract sent':         RANK.CONTRACT_SENT,
   'chase':                 RANK.CHASE,
-  'new lead':              RANK.NEW_LEAD,
   'follow up required':    RANK.FOLLOW_UP,
   'no response':           RANK.NO_RESPONSE,
 }
@@ -100,7 +121,10 @@ export const FRESH_GAP_MINUTES  = 120
    case it is. Without this a signed-in-the-morning Contract Sent sat at the
    very top of the floor's list all day on the strength of having arrived
    recently, which is the opposite of what the fresh tier is for. */
-const FRESH_STAGES = new Set(['new lead', 'no response'])
+/* No Response alone, now that New Lead is not dialled at all. The tier still
+   earns its place: a lead that rang out yesterday is the one worth trying
+   again today, and it is still the only unworked stage the floor touches. */
+const FRESH_STAGES = new Set(['no response'])
 
 /** Is this lead inside its first 48 hours AND still unworked? */
 export function isFresh(
@@ -282,7 +306,6 @@ export const DEFAULT_CADENCE: Record<string, number> = {
   'mia':                   6,
   'contract sent':         2,
   'chase':                 3,
-  'new lead':              4,
   'follow up required':    3,
   'no response':           4,
 }

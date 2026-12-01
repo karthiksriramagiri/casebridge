@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getNextAttempt, todayEastern, sortQueueCanonical } from '@/app/dialer/_lib/queue-engine'
 import type { Attempt } from '@/app/dialer/_lib/queue-engine'
+import { isNeverCallStage } from '@/app/dialer/_lib/queue-rules'
 
 // POST /api/dialer/queue/next
 // Pulls the rep's next leased attempt (top of their buffer) and returns it.
@@ -57,7 +58,16 @@ export async function GET(req: NextRequest) {
 
   /* Show them in the order they will be dialed, not the order they happened
      to be buffered in — the same order as the admin queue. */
-  const ordered = await sortQueueCanonical((data ?? []) as Attempt[])
+  /* Last gate before a number reaches a rep.
+
+     The sweep already refuses these stages, but an attempt carries the stage
+     its lead was in when the plan was built. A lead that signs at ten still
+     holds the pending Chase row planned at nine, and nothing between here and
+     the handset would have stopped it being dialled. Checked on the way out
+     so the rule holds for rows that are already in the plan, however they
+     got there. */
+  const callable = ((data ?? []) as Attempt[]).filter(a => !isNeverCallStage(a.stage_name))
+  const ordered = await sortQueueCanonical(callable)
   const leads = ordered.map(a => attemptToLead(a as Attempt))
 
   /* An empty queue has two very different causes and they looked identical to
