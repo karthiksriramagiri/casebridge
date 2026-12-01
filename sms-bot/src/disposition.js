@@ -1,6 +1,6 @@
 // Firm-specific NR tags that are eligible for bot enrollment.
 // Only contacts with one of these exact tags will be enrolled.
-const ELIGIBLE_NR_TAGS = new Set(["lhp_nr", "lhp_s_nr", "eb_nr", "thl_nr", "jll_nr", "jm_nr", "jm_s_nr", "fl_nr", "mca_ga_nr", "bl_nr"])
+const ELIGIBLE_NR_TAGS = new Set(["lhp_nr", "lhp_s_nr", "eb_nr", "thl_nr", "jll_nr", "jm_nr", "jm_s_nr", "fl_nr", "mca_ga_nr", "bl_nr", "dkl_nr"])
 
 // For each firm, the ONLY tags a contact may have for the bot to send messages.
 // Any tag outside this set means the contact has been assigned another status — do not send.
@@ -18,6 +18,8 @@ const FIRM_ALLOWED_TAGS = {
      the firm is BLG in the firm list and BL everywhere the ads and tags are
      written, and this is the spelling the tag actually arrives in. */
   bl_nr:     new Set(["bl",     "bl_nr"]),
+  /* DK Law. "DKL - NR" in GHL; the firm's own tag family is dkl. */
+  dkl_nr:    new Set(["dkl",    "dkl_nr"]),
 }
 
 function normalizeSingleTag(tag) {

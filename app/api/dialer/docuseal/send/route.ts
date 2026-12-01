@@ -9,6 +9,31 @@ function supabaseAdmin() {
   return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 }
 
+/* The disposition tag each firm's agreement puts on the contact.
+
+   This was `firmKey === 'fears' ? 'fl - d' : 'lhp - d'` — two outcomes for
+   seven firms, so a Bernard Law or Jacoby & Meyers agreement tagged the
+   contact as Larry H. Parker's. That is wrong on the contact and wrong
+   downstream: the SMS bot only messages a contact whose tags all belong to
+   one firm, so a foreign "- d" tag silenced the drip on someone it had no
+   business touching.
+
+   Spellings are the ones that exist in GHL, not derived from the firm key —
+   Ed Bernstein's agreement tags "ebl - d" while the firm key is `eb`, and
+   Bernard Law is `bl` where the firm list calls it BLG.
+
+   A firm with no entry is not tagged at all. Tagging it with somebody
+   else's code is worse than leaving the tag to a human. */
+const DISPOSITION_TAGS: Record<string, string> = {
+  lhp:     'lhp - d',
+  lhp_s:   'lhp - d',   // the same firm, in Spanish
+  jm:      'jm - d',
+  fears:   'fl - d',
+  bernard: 'bl - d',
+  eb:      'ebl - d',
+  dkl:     'dkl - d',
+}
+
 // Template IDs per firm
 const TEMPLATE_IDS: Record<string, number> = {
   lhp:       3788644, // Larry H. Parker Contingency Agreement
@@ -174,11 +199,17 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 3. Tag the GHL contact with lhp - d or fl - d (skip for passenger-only submissions)
+  // 3. Tag the GHL contact with its own firm's disposition tag
+  //    (skipped for passenger-only submissions, and for a firm with no tag)
   let tag: string | null = null
   let tags: string[] = existingTags ?? []
   if (!skipTag) {
-    tag = firmKey === 'fears' ? 'fl - d' : 'lhp - d'
+    tag = DISPOSITION_TAGS[firmKey] ?? null
+    if (!tag) {
+      console.error(`[docuseal] no disposition tag mapped for firm "${firmKey}" — contact left untagged`)
+    }
+  }
+  if (!skipTag && tag) {
     tags = Array.from(new Set([...(existingTags ?? []), tag]))
 
     try {
