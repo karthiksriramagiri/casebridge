@@ -1337,8 +1337,8 @@ export default function AgentPage() {
                       { key: 'lhp_s',   label: 'LHP Spanish' },
                       { key: 'jm',      label: 'Jacoby & Meyers' },
                       { key: 'cowen',   label: 'Cowen Law' },
-                      { key: 'fears',   label: 'Fears Law' },
                       { key: 'bernard', label: 'Bernard Law' },
+                      { key: 'dkl',     label: 'DK Law' },
                       { key: 'eb',      label: 'EB Agreement' },
                     ] as const).map(f => (
                       <button key={f.key} onClick={() => setDsFirm(f.key)}
@@ -1361,7 +1361,7 @@ export default function AgentPage() {
                     <button onClick={() => setDsFirm('')} className="text-[10px] text-primary hover:text-primary">Change firm</button>
                   </div>
                   <p className="text-xs font-medium text-foreground">
-                    {({ lhp: 'Larry H. Parker', lhp_s: 'LHP Spanish', jm: 'Jacoby & Meyers', cowen: 'Cowen Law', fears: 'Fears Law', bernard: 'Bernard Law', eb: 'EB Agreement' } as Record<string, string>)[dsFirm] ?? dsFirm}
+                    {({ lhp: 'Larry H. Parker', lhp_s: 'LHP Spanish', jm: 'Jacoby & Meyers', cowen: 'Cowen Law', bernard: 'Bernard Law', dkl: 'DK Law', eb: 'EB Agreement' } as Record<string, string>)[dsFirm] ?? dsFirm}
                   </p>
                   <div>
                     <label className="block text-[10px] font-medium text-muted-foreground mb-0.5">Date of Accident</label>
@@ -1428,7 +1428,9 @@ export default function AgentPage() {
                           setDsFirm(''); setDsAccidentDate(''); setDsAccidentCity(''); setDsDob('')
                         } catch (e) {
                           console.error('[Docuseal] send error', e)
-                          alert('Failed to send DocuSeal — check console')
+                          /* The reason, not a instruction to go and find it.
+                             "check console" is no use to a rep mid-call. */
+                          alert(`Failed to send DocuSeal — ${(e as Error).message}`)
                         } finally {
                           setDocusealSending(false)
                         }

@@ -42,8 +42,15 @@ const TEMPLATE_IDS: Record<string, number> = {
   cowen:     5496003, // Cowen Law Agreement
   fears:     4119907, // Fears Dudley Contingency Agreement
   bernard:   5622399, // Bernard Law Agreement
-  eb:        4070689, // EMB - Full Agreement - English
+  eb:        4070689, // Ed Bernstein Law Onboarding Document
+  dkl:       7208313, // DK Law Onboarding Agreement
 }
+
+/* Fears Law has no entry. Template 4119907 was listed here and DocuSeal no
+   longer holds it, so every Fears send got a 502 from their API and the
+   dialer showed "Failed to send DocuSeal — check console". The firm is
+   archived in the firm list and not being advertised for; it is better off
+   out of the chooser than offering a button that cannot work. */
 
 function ghlHeaders() {
   const key = (process.env.GHL_API_KEY ?? '').trim()
@@ -93,7 +100,14 @@ export async function POST(req: NextRequest) {
   }
 
   if (!templateId) {
-    return NextResponse.json({ error: 'templateId or firm is required' }, { status: 400 })
+    /* Named, because "templateId or firm is required" sent people looking at
+       the request when the answer is that this firm has no agreement set up. */
+    return NextResponse.json(
+      { error: firmKey
+          ? `No DocuSeal template is set up for "${firmKey}". Add it to TEMPLATE_IDS.`
+          : 'Pick a firm before sending.' },
+      { status: 400 },
+    )
   }
 
   // Format YYYY-MM-DD → MM/DD/YY
