@@ -42,10 +42,12 @@ type Firm = {
 }
 
 export const FIRMS: Firm[] = [
-  /* LHP_SP is Larry H. Parker, not a firm beside it. It ran as its own code
-     and so as its own tab, splitting one client's ads across two filters —
-     the Spanish ad sets are the same firm's work and are billed to it. */
-  { code: 'LHP',    label: 'LHP',    name: 'Larry H. Parker', aliases: ['LHP_SP'] },
+  /* Larry H. Parker twice, English and Spanish, because the floor reads them
+     apart: the two run different creative at different costs, and merging
+     them hid which half a CPL belonged to. BY_LENGTH below is what keeps
+     LHP_SP matching before LHP rather than being swallowed by it. */
+  { code: 'LHP',    label: 'LHP',    name: 'Larry H. Parker' },
+  { code: 'LHP_SP', label: 'LHP_SP', name: 'Larry H. Parker [SPANISH]' },
   { code: 'JM',     label: 'JM',     name: 'Jacoby & Meyers' },
   { code: 'JM_SP',  label: 'JM_SP',  name: 'Jacoby & Meyers [SPANISH]' },
   /* Bernard Law — Washington. Runs in the Accident Support Desk account
