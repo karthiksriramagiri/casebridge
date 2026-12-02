@@ -42,14 +42,20 @@ type Firm = {
 }
 
 export const FIRMS: Firm[] = [
-  { code: 'LHP',    label: 'LHP',    name: 'Larry H. Parker' },
-  { code: 'LHP_SP', label: 'LHP_SP', name: 'Larry H. Parker [SPANISH]' },
+  /* LHP_SP is Larry H. Parker, not a firm beside it. It ran as its own code
+     and so as its own tab, splitting one client's ads across two filters —
+     the Spanish ad sets are the same firm's work and are billed to it. */
+  { code: 'LHP',    label: 'LHP',    name: 'Larry H. Parker', aliases: ['LHP_SP'] },
   { code: 'JM',     label: 'JM',     name: 'Jacoby & Meyers' },
   { code: 'JM_SP',  label: 'JM_SP',  name: 'Jacoby & Meyers [SPANISH]' },
   /* Bernard Law — Washington. Runs in the Accident Support Desk account
      alongside Larry H. Parker, so the campaign code is the only thing that
      separates their spend. `BL` is the same firm under its older spelling. */
   { code: 'BLG',    label: 'BLG',    name: 'Bernard Law', aliases: ['BL'] },
+  /* DK Law. Its ad sets are named DKL and the firm was not in this list at
+     all, so six live ads reported no firm — spend that belongs to somebody
+     showing as belonging to nobody. */
+  { code: 'DKL',    label: 'DKL',    name: 'DK Law' },
   // No full name supplied for these yet — they show as their code until one is.
   // Fears Law — not running. Its ads still attribute; see `archived`.
   { code: 'FL',     label: 'FL',     name: 'Fears Law', archived: true },
@@ -91,9 +97,16 @@ const BY_LENGTH = FIRMS
 
 export const UNKNOWN_FIRM = '—'
 
-export function firmOf(adName: string | null | undefined): string {
-  if (!adName) return UNKNOWN_FIRM
-  const segments = adName.split('|').map(s => s.trim().toUpperCase())
+/* The firm a pipe-delimited Meta name belongs to.
+
+   Called with the AD SET name in the Creative Center. The ad set is where
+   the firm is actually decided — a campaign can carry more than one firm's
+   ad sets, and an ad's own name is written by whoever built it and is the
+   likeliest of the three to be typed wrong. Any pipe-delimited name works;
+   only the segments are read. */
+export function firmOf(name: string | null | undefined): string {
+  if (!name) return UNKNOWN_FIRM
+  const segments = name.split('|').map(s => s.trim().toUpperCase())
   for (const f of BY_LENGTH) {
     // The canonical code, whichever spelling matched.
     if (segments.includes(f.spelling)) return f.code

@@ -205,10 +205,16 @@ async function fetchLive(days: number) {
              two accounts can carry ad sets of the same name. */
           adsetId: head.adset_id,
           angle: parsed.angle ?? 'Unassigned',
-          /* The firm the ad runs for, read off its name. Campaign names carry
-             the same code, and the two agree across all 171 live ads — the ad
-             name is used because it is the field the convention guarantees. */
-          firm: firmOf(name),
+          /* The firm the ad runs for, read off the AD SET name.
+
+             It used to come from the ad's own name. The two agree today,
+             but the ad set is where the firm is actually decided — one
+             campaign can hold several firms' ad sets, and an ad's name is
+             typed by whoever built the creative, which makes it the likeliest
+             of the three to carry a slip. Falls back to the ad name when an
+             ad set has none, so a missing field cannot turn a firm's ad into
+             nobody's. */
+          firm: firmOf(head.adset_name ?? name),
           format: anyVideo ? 'Video' : 'Image',
           /* First day the ad actually delivered inside the window. Meta's
              created_time would need a per-ad hop for a number that only feeds

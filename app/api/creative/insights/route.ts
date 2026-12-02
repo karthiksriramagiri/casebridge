@@ -338,7 +338,9 @@ export async function GET(req: NextRequest) {
         level,
         account: acct.key,
         accountLabel: acct.label,
-        firm: firmOf(rowName),
+        /* The ad set decides the firm, the same as the new center — at ad
+           level rowName is the ad's own name, which is a weaker source. */
+        firm: firmOf(r.adset_name ?? rowName),
         adsetName: r.adset_name ?? null,
         campaignName: r.campaign_name ?? null,
         ...parseAdName(rowName),
