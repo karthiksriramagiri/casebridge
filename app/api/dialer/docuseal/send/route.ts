@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { resolveFirmKey } from '@/app/dialer/_lib/firm-key'
 
 const GHL_BASE = 'https://services.leadconnectorhq.com'
 const DOCUSEAL_API = 'https://api.docuseal.com'
@@ -89,11 +90,7 @@ export async function POST(req: NextRequest) {
   let templateId = explicitTemplateId ? Number(explicitTemplateId) : null
   let firmKey = ''
 
-  if (firm) {
-    firmKey = firm.toLowerCase().includes('fear') ? 'fears'
-      : firm.toLowerCase().includes('parker') || firm.toLowerCase() === 'lhp' ? 'lhp'
-      : firm.toLowerCase()
-  }
+  if (firm) firmKey = resolveFirmKey(firm)
 
   if (!templateId && firmKey) {
     templateId = TEMPLATE_IDS[firmKey] ?? null

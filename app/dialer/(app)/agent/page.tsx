@@ -1524,7 +1524,7 @@ export default function AgentPage() {
                           setPName(''); setPPhone('+1'); setPDob(''); setPAccidentDate(''); setPAccidentCity('')
                         } catch (e) {
                           console.error('[Passenger] send error', e)
-                          alert('Failed to send passenger contract — check console')
+                          alert(`Failed to send passenger contract — ${(e as Error).message}`)
                         } finally {
                           setPassengerSending(false)
                         }
