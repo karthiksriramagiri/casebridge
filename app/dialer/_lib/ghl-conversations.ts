@@ -11,6 +11,7 @@
 // fetchable with no auth, which is what lets Claude read them.
 
 import { GHL_BASE, GHL_LOCATION_ID, ghlHeaders } from './ghl-fields'
+import { sniffImageType } from './image-type'
 
 export interface GhlCallTranscript {
   messageId: string
@@ -131,7 +132,15 @@ export async function fetchImageAsBase64(
     if (!res.ok) return null
     const buf = Buffer.from(await res.arrayBuffer())
     if (!buf.length || buf.length > maxBytes) return null
-    return { mediaType: img.mediaType, data: buf.toString('base64') }
+    const mediaType = sniffImageType(buf)
+    if (!mediaType) {
+      console.warn(`[ghl-images] skipping ${img.url.slice(0, 80)} — not a jpeg/png/gif/webp (GHL called it ${img.mediaType})`)
+      return null
+    }
+    if (mediaType !== img.mediaType) {
+      console.log(`[ghl-images] ${img.mediaType} was actually ${mediaType} — using the bytes`)
+    }
+    return { mediaType, data: buf.toString('base64') }
   } catch {
     return null
   }

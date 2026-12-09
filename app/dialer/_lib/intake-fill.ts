@@ -413,18 +413,39 @@ export async function runIntakeFill(
     }
     console.log(`[intake-fill] ${contactId}: ${ghlCalls.length} GHL calls, ${imageBlocks.length}/${images.length} images attached`)
 
-    const msg = await client.messages.create({
+    const system = buildSystemPrompt(
+      describeConstraints(fieldDefs, Object.keys(INTAKE_FIELDS)),
+      opts.subject ?? null,
+    )
+    const ask = (blocks: any[]) => client.messages.create({
       model:      'claude-opus-5',
       max_tokens: 8000,
-      system:     buildSystemPrompt(
-                    describeConstraints(fieldDefs, Object.keys(INTAKE_FIELDS)),
-                    opts.subject ?? null,
-                  ),
-      messages: [{
-        role: 'user',
-        content: [...imageBlocks, { type: 'text', text: context }],
-      }],
+      system,
+      messages: [{ role: 'user', content: [...blocks, { type: 'text', text: context }] }],
     })
+
+    /* The photos are evidence, not the case.
+
+       A single image the API refuses — a mislabelled type, a corrupt file,
+       something too large — used to fail the whole request, and the intake
+       came back empty even though the call transcript on its own would have
+       filled most of the form. The bytes are sniffed before they are sent
+       now, so this should be rare; when it still happens the run drops the
+       images and goes again on the text alone rather than losing everything.
+
+       Only for errors that name the images. Anything else is a real failure
+       and is raised, because retrying it would just fail twice and hide why. */
+    let msg
+    try {
+      msg = await ask(imageBlocks)
+    } catch (err: any) {
+      const m = String(err?.message ?? '')
+      const aboutImages = imageBlocks.length > 0 && /image|media.?type|base64/i.test(m)
+      if (!aboutImages) throw err
+      console.warn(`[intake-fill] ${contactId}: dropping ${imageBlocks.length} image(s) and retrying on text — ${m.slice(0, 160)}`)
+      msg = await ask([])
+      result.flags.push(`${imageBlocks.length} photo(s) could not be read — extracted from the call and texts only`)
+    }
 
     // Opus 5 runs adaptive thinking by default, so content[0] is a thinking
     // block and content[0].text is undefined — which parsed as '' and threw
