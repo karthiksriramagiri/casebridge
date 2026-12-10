@@ -41,22 +41,29 @@ const MISSING = /does not exist|schema cache/i
    knows the difference, so it is what gets read. */
 async function metaDaily(accountId: string, since: string, until: string) {
   const token = tokenForAccount(accountId)
-  if (!token) return [] as { date: string; spend: number; campaign: string }[]
+  if (!token) return [] as { date: string; spend: number; adset: string; campaign: string }[]
   const url = new URL(`${BASE}/${accountId}/insights`)
   url.searchParams.set('access_token', token)
-  url.searchParams.set('fields', 'spend,campaign_name')
-  url.searchParams.set('level', 'campaign')
+  /* Ad set, not campaign. A campaign can hold more than one firm's ad
+     sets — DK Law's run inside Larry H. Parker's — so the campaign name
+     says LHP where the ad set says DKL, and reading the campaign charged
+     every DK Law dollar to Larry H. Parker. */
+  url.searchParams.set('fields', 'spend,adset_name,campaign_name')
+  url.searchParams.set('level', 'adset')
   url.searchParams.set('time_increment', '1')
   url.searchParams.set('time_range', JSON.stringify({ since, until }))
   url.searchParams.set('limit', '500')
-  const out: { date: string; spend: number; campaign: string }[] = []
+  const out: { date: string; spend: number; adset: string; campaign: string }[] = []
   let next: string | null = url.toString()
   let pages = 0
   while (next && pages < 12) {
     const res: any = await fetch(next, { cache: 'no-store' }).then(r => r.json()).catch(() => null)
     if (!res || res.error) break
     for (const r of res.data ?? []) {
-      out.push({ date: r.date_start, spend: Number(r.spend) || 0, campaign: r.campaign_name ?? '' })
+      out.push({
+        date: r.date_start, spend: Number(r.spend) || 0,
+        adset: r.adset_name ?? '', campaign: r.campaign_name ?? '',
+      })
     }
     next = res.paging?.next ?? null
     pages++
@@ -114,6 +121,13 @@ export async function GET(req: NextRequest) {
       .not('qualified_at', 'is', null),
     supabase.from('profiles').select('id, name, hourly_rate'),
   ])
+
+  /* Cases as the firms' own workbooks record them — the list each firm is
+     invoiced against. ghl_leads is the operational record and disagrees
+     with them on every firm, so it is not what gets counted here. */
+  const bookCases = await supabase
+    .from('invoice_cases')
+    .select('firm_id, invoice_code, status, signed_on')
   const teamDataAvailable = !timeRes.error && !caseRes.error
 
   // ── Shape ─────────────────────────────────────────────────────────────
@@ -181,7 +195,7 @@ export async function GET(req: NextRequest) {
     invoices[0]?.period.end ?? financeToday())
 
   const accountIds = [...new Set(firms.map(f => (f.meta_account_id || '').trim()).filter(Boolean))]
-  const dailyByAccount: Record<string, { date: string; spend: number; campaign: string }[]> = {}
+  const dailyByAccount: Record<string, { date: string; spend: number; adset: string; campaign: string }[]> = {}
   await Promise.all(accountIds.map(async id => {
     dailyByAccount[id] = await metaDaily(id, spanStart, spanEnd)
   }))
@@ -241,7 +255,13 @@ export async function GET(req: NextRequest) {
     const byFirm: Record<string, { date: string; spend: number }[]> = {}
     const unattributed: { date: string; spend: number }[] = []
     for (const row of daily) {
-      const named = firms.find(f => codeInCampaign(row.campaign, campaignCodesFor(f.slug)))
+      /* The ad set first, the campaign only when the ad set named nobody.
+         A DK Law ad set inside a Larry H. Parker campaign carries both
+         codes, and testing them together would hand the money to whichever
+         firm happened to be checked first. */
+      const named =
+        firms.find(f => codeInCampaign(row.adset, campaignCodesFor(f.slug))) ??
+        firms.find(f => codeInCampaign(row.campaign, campaignCodesFor(f.slug)))
       if (named) (byFirm[named.id] ??= []).push({ date: row.date, spend: row.spend })
       else unattributed.push({ date: row.date, spend: row.spend })
     }
@@ -267,6 +287,24 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  /* Delivered and replaced, per firm and per invoice.
+
+     Only a signed case counts as delivered: a replacement was swapped for
+     another and would bill the same delivery twice, a disqualification was
+     never deliverable. Invoice codes are normalised because the workbook
+     writes INV-9 where the book holds "INV - 9". */
+  const canonCode = (c: unknown) => {
+    const m = /(\d+)/.exec(String(c ?? ''))
+    return m ? `INV-${Number(m[1])}` : ''
+  }
+  const deliveredByCode: Record<string, number> = {}
+  const replacedByCode: Record<string, number> = {}
+  for (const c of bookCases.data ?? []) {
+    const k = `${c.firm_id}|${canonCode(c.invoice_code)}`
+    if (c.status === 'e_signed') deliveredByCode[k] = (deliveredByCode[k] ?? 0) + 1
+    else if (c.status === 'replacement') replacedByCode[k] = (replacedByCode[k] ?? 0) + 1
+  }
+
   // ── Per-invoice margin ────────────────────────────────────────────────
   const invoiceRows = invoices.map(inv => {
     const adSpend = spendAlloc[inv.id] ?? 0
@@ -285,6 +323,10 @@ export async function GET(req: NextRequest) {
       days: overlapDays(inv.fullPeriod, inv.fullPeriod),
       daysCounted: overlapDays(inv.period, inv.period),
       caseCount: inv.caseCount,
+      /* Ordered is what the invoice promises; delivered is what the
+         workbook shows against it. The two are rarely equal. */
+      delivered: deliveredByCode[`${inv.firmId}|${canonCode(inv.code)}`] ?? 0,
+      replaced: replacedByCode[`${inv.firmId}|${canonCode(inv.code)}`] ?? 0,
       paymentReceived: inv.paymentReceived,
       basePay: baseAlloc.byInvoice[inv.id] ?? 0,
       commission: commAlloc.byInvoice[inv.id] ?? 0,
@@ -308,6 +350,16 @@ export async function GET(req: NextRequest) {
       commission: own.reduce((s, i) => s + i.commission, 0),
       archived: Boolean(f.archived),
       invoiceCount: own.length,
+      /* Summed from this firm's invoice rows, not from every workbook row
+         it has ever had. The workbooks carry closed invoices going back
+         months; counting those against the case count of the invoices
+         still in the book compared one period's order with a year's
+         delivery — Larry H. Parker read 441 delivered against 100
+         ordered. Delivered and ordered have to describe the same
+         invoices or neither number means anything. */
+      delivered: own.reduce((n, i) => n + (i.delivered ?? 0), 0),
+      replaced: own.reduce((n, i) => n + (i.replaced ?? 0), 0),
+      ordered: own.reduce((n, i) => n + (i.caseCount ?? 0), 0),
       ...computeMargin(revenue, adSpend, workerCost),
     }
   })

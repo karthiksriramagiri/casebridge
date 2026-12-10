@@ -42,6 +42,10 @@ export const FIRM_CAMPAIGN_CODES: Record<string, string[]> = {
      advertising went unattributed. app/_metrics/firms.ts already carried
      BL as an alias; this is the same fact, where finance reads it. */
   blg: ['BLG', 'BL'],
+  /* DK Law runs inside Larry H. Parker's campaign, so the campaign name
+     says LHP and only the ad set says DKL. That is the whole reason spend
+     is matched on the ad set below and not the campaign. */
+  dkl: ['DKL', 'DK'],
   /* Archived firms, kept so historical spend still attributes if their
      campaigns are ever read again. */
   mca: ['MCA', 'GA_MCA'],
@@ -55,7 +59,8 @@ export function campaignCodesFor(slug: string): string[] {
   return FIRM_CAMPAIGN_CODES[slug] ?? []
 }
 
-/** The code inside a Meta campaign name, if any of the given ones match.
+/** The code inside a Meta ad set or campaign name, if any of the given
+ *  ones match.
  *
  *  Exact, segment by segment: "CA | LHP_SP | Leads" carries LHP_SP and not
  *  LHP, which is the whole reason this is a match on segments rather than

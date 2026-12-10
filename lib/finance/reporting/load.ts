@@ -67,15 +67,22 @@ function db() {
    four other firms. The two levels sum to the same money (checked against
    Meta: the campaign rows for an account total its account row to the
    cent), so nothing is gained or lost by reading the finer one. */
-type SpendRow = { date: ISODate; cents: Cents; campaign: string }
+type SpendRow = { date: ISODate; cents: Cents; adset: string; campaign: string }
 
 async function metaDaily(accountId: string, since: ISODate, until: ISODate) {
   const token = tokenForAccount(accountId)
   if (!token) return [] as SpendRow[]
   const url = new URL(`${META}/${accountId}/insights`)
   url.searchParams.set('access_token', token)
-  url.searchParams.set('fields', 'campaign_name,spend')
-  url.searchParams.set('level', 'campaign')
+  /* Ad set, not campaign.
+
+     A campaign can hold more than one firm's ad sets: DK Law's run inside
+     Larry H. Parker's campaign, so the campaign name says LHP and the ad
+     set says DKL. Reading the campaign charged every DK Law dollar to
+     Larry H. Parker. The ad set is where the firm is decided — the same
+     rule the Creative Center applies. */
+  url.searchParams.set('fields', 'adset_name,campaign_name,spend')
+  url.searchParams.set('level', 'adset')
   url.searchParams.set('time_increment', '1')
   url.searchParams.set('time_range', JSON.stringify({ since, until }))
   url.searchParams.set('limit', '500')
@@ -86,7 +93,12 @@ async function metaDaily(accountId: string, since: ISODate, until: ISODate) {
     const res: any = await fetch(next, { cache: 'no-store' }).then((r) => r.json()).catch(() => null)
     if (!res || res.error) break
     for (const r of res.data ?? []) {
-      out.push({ date: r.date_start, cents: toCents(Number(r.spend) || 0), campaign: r.campaign_name ?? '' })
+      out.push({
+        date: r.date_start,
+        cents: toCents(Number(r.spend) || 0),
+        adset: r.adset_name ?? '',
+        campaign: r.campaign_name ?? '',
+      })
     }
     next = res.paging?.next ?? null
   }
@@ -198,9 +210,17 @@ export async function loadFinanceData(): Promise<FinanceDataset> {
      happened to start on the 4th. A month to date is the month to date.
      Days before anything happened are simply zero, which is the honest
      answer and the one the label already implies. */
+  /* The book begins where the invoicing begins.
+
+     This used to open the window on 1 January so a label like "Month to
+     date" stayed literally true in the first weeks. Everything before
+     COST_START is zero by construction — no invoice, no attributed spend,
+     no counted case — so all that reached back was eleven months of empty
+     range for a reader to scroll past, and a footer claiming data from
+     January. A range that starts before anything happened is not a longer
+     report, it is a misleading one. */
   const earliest = allDates.length ? allDates.reduce((a, b) => (a < b ? a : b)) : today
-  const floor = earliest < COST_START ? earliest : COST_START
-  const dataStart: ISODate = `${floor.slice(0, 4)}-01-01`
+  const dataStart: ISODate = earliest < COST_START ? earliest : COST_START
   /* Today, never later.
 
      This took the furthest date anything reached, which on an invoice
@@ -237,12 +257,20 @@ export async function loadFinanceData(): Promise<FinanceDataset> {
     const onAccount = firms.filter((f) => f.adAccountId === accountId)
     if (onAccount.length === 0) continue
     if (onAccount.length > 1) sharedAdAccounts++
-    for (const { date, cents, campaign } of dailyByAccount[accountId] ?? []) {
+    for (const { date, cents, adset, campaign } of dailyByAccount[accountId] ?? []) {
       if (date < COST_START) continue
-      /* The campaign says whose it is. Checked across every firm, not only
-         the ones on this account, so a campaign started in the wrong
-         account still reaches the firm that pays for it. */
-      const named = firms.find((f) => codeInCampaign(campaign, campaignCodesFor(f.slug)))
+      /* The ad set says whose it is, and the campaign only answers when the
+         ad set did not.
+
+         Order matters and is not cosmetic: DK Law's ad sets run inside
+         Larry H. Parker's campaign, so that row carries DKL in one name and
+         LHP in the other. Checking them together would let whichever firm
+         happened to be tested first take the money. Checked across every
+         firm rather than only the ones on this account, so an ad set
+         started in the wrong account still reaches the firm that pays. */
+      const named =
+        firms.find((f) => codeInCampaign(adset, campaignCodesFor(f.slug))) ??
+        firms.find((f) => codeInCampaign(campaign, campaignCodesFor(f.slug)))
       if (named) {
         adSpend.push({ date, firmId: named.id, amountCents: cents })
         continue
