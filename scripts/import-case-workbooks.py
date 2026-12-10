@@ -94,8 +94,16 @@ def rest(method, path, body=None, headers=None):
 
 
 def canonical_code(raw):
-    """"INV - 9", "INV-9", "inv 9" all name the same invoice."""
-    m = re.search(r"(\d+)", str(raw or ""))
+    """"INV - 9", "INV-9", "inv 9" all name the same invoice.
+
+    A sheet that does not name an invoice at all returns None and is
+    skipped — a firm whose workbook is one unnamed tab must say which
+    invoice it is, via the #CODE suffix, rather than have a digit guessed
+    out of a name like "Sheet1"."""
+    t = str(raw or "").strip()
+    if not re.match(r"(?i)^inv\b|^inv[-_ ]?\d", t):
+        return None
+    m = re.search(r"(\d+)", t)
     return f"INV-{int(m.group(1))}" if m else None
 
 
@@ -171,6 +179,13 @@ def main():
     for pair in pairs:
         slug, path = pair.split("=", 1)
         slug = slug.strip().lower()
+        path = path.strip()
+        # "dkl=file.xlsx#INV-1" forces the code for a workbook whose tab is
+        # not named after its invoice.
+        forced = None
+        if "#" in path:
+            path, forced = path.rsplit("#", 1)
+            forced = canonical_code(forced) or forced.strip().upper()
         path = os.path.expanduser(path.strip())
         firm = by_slug.get(slug)
         if not firm:
@@ -181,9 +196,9 @@ def main():
         print(f"\n{firm['name']}  ({slug})  {os.path.basename(path)}")
         wb = openpyxl.load_workbook(path, data_only=True)
         for ws in wb.worksheets:
-            code = canonical_code(ws.title)
+            code = canonical_code(ws.title) or forced
             if not code:
-                print(f"  {ws.title:10} skipped — no invoice number in the sheet name")
+                print(f"  {ws.title:10} skipped — sheet names no invoice; pass #INV-n to force one")
                 continue
             rows = read_sheet(ws)
             # Only a signed case is a delivered case. A replacement was swapped

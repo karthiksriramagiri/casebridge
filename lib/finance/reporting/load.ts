@@ -359,27 +359,45 @@ export async function loadFinanceData(): Promise<FinanceDataset> {
 
   // ── Case revenue ────────────────────────────────────────────────────
   /* What was delivered, day by day: cases signed for a firm, valued at
-     that firm's case price. A signed case is a ghl_leads row with no
-     pipeline stage — the stage column tracks a lead's progress and is
-     cleared once the case signs, which is the same definition Finance
-     invoices against and the Creative Center counts. */
+     that firm's case price.
+
+     Counted from the firms' own case management workbooks, held in
+     invoice_cases — the same list each firm is invoiced against, and
+     therefore the only count that can be argued from. ghl_leads carries a
+     firm_id and a case_status of its own and disagrees with them on every
+     firm: over one Nov 4 window it held 227 cases for Larry H. Parker
+     where the workbook has 137, 19 for Jacoby & Meyers where the workbook
+     has 77, and nothing at all for Bernard Law. Reporting those figures
+     put a made-up number against a real invoice.
+
+     ghl_leads still drives intake cost and commission below, because a
+     workbook records no closer and a case has to be paid to somebody. */
   const caseByKey = new Map<string, CaseRevenueRecord>()
-  for (const r of caseRes.data ?? []) {
-    const firmId = r.firm_id as string | null
-    /* The Pacific day it signed. `qualified_at` is a UTC instant, and
-       slicing its first ten characters tracked every case signed after
-       four in the afternoon here to tomorrow. */
-    const day = financeDay(r.qualified_at)
-    if (!firmId || !firmIds.has(firmId) || !day || day < COST_START) continue
-    /* A replacement is a case swapped for another, not a case delivered.
-       Counting it would bill the same delivery twice. */
-    if (String(r.case_status || '').toLowerCase() === 'replacement') continue
+  const addCase = (day: string | null, firmId: string | null) => {
+    if (!firmId || !firmIds.has(firmId) || !day || day < COST_START) return
     const value = firms.find((f) => f.id === firmId)?.caseValueCents ?? 0
     const key = `${day}|${firmId}`
     const row = caseByKey.get(key) ?? { date: day, firmId, cases: 0, amountCents: 0 }
     row.cases += 1
     row.amountCents += value
     caseByKey.set(key, row)
+  }
+
+  if (invoiceCases.length > 0) {
+    for (const c of invoiceCases) {
+      /* Only a signed case is a delivered case. A replacement was swapped
+         for another and would bill the same delivery twice; a
+         disqualification was never deliverable. */
+      if (c.status !== 'e_signed') continue
+      addCase(c.signedOn, c.firmId)
+    }
+  } else {
+    /* No workbook imported yet — fall back to ghl_leads so the report
+       still has a case line rather than a silent zero. */
+    for (const r of caseRes.data ?? []) {
+      if (String(r.case_status || '').toLowerCase() === 'replacement') continue
+      addCase(financeDay(r.qualified_at), (r.firm_id as string | null))
+    }
   }
 
   /* Base pay, split across the firms the desk actually worked for.

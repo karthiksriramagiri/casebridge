@@ -7,10 +7,24 @@ const supabase = createClient(
 )
 export const dynamic = 'force-dynamic'
 
-/* Every signed case. A signed case is a ghl_leads row with no pipeline stage:
-   the stage column tracks a lead's progress, and it is cleared when the case
-   signs. Replacements are flagged rather than hidden — they are real cases
-   that were swapped, and a list that drops them never reconciles with the
+/* Every signed case for a firm.
+
+   Two sources, and which one answers matters. ghl_leads is the operational
+   record — it carries the closer, the ad that bought the case, and the id
+   every edit on this page writes against. The firms' own case management
+   workbooks, in invoice_cases, are what each firm is actually invoiced
+   against, and the two disagree on every firm: over one Nov 4 window
+   ghl_leads held 227 cases for Larry H. Parker where the workbook has 137,
+   19 for Jacoby & Meyers where it has 77, and nothing at all for Bernard
+   Law, whose cases never reach ghl_leads with a firm on them.
+
+   So the workbook is the count, and ghl_leads fills in what it knows. A
+   workbook case with no matching lead still appears — with no closer and no
+   edit controls, because there is no operational row to edit. Showing a
+   firm "no cases" when its workbook lists eight was the worse answer.
+
+   Replacements are flagged rather than hidden — they are real cases that
+   were swapped, and a list that drops them never reconciles with the
    invoice they sit on. */
 
 export async function GET(req: NextRequest) {
@@ -28,15 +42,65 @@ export async function GET(req: NextRequest) {
   if (firm) q = q.eq('firm_id', firm)
   if (invoice) q = q.eq('invoice_code', invoice)
 
-  const [leads, firms] = await Promise.all([
+  /* The workbook rows for the same scope. `invoice_code` there is
+     canonical (INV-9) while ghl_leads and firm_invoices carry whatever was
+     typed ("INV - 9"), so the filter is applied after normalising. */
+  let wq = supabase.from('invoice_cases')
+    .select('firm_id, invoice_code, full_name, phone, signed_on, status')
+    .order('signed_on', { ascending: false })
+    .limit(limit)
+  if (firm) wq = wq.eq('firm_id', firm)
+
+  const [leads, firms, book] = await Promise.all([
     q,
     supabase.from('firms').select('id, name, slug'),
+    wq,
   ])
 
   if (leads.error) return NextResponse.json({ error: leads.error.message }, { status: 500 })
 
   const firmName = new Map((firms.data ?? []).map(f => [f.id, f.name]))
-  const rows = (leads.data ?? []).map(r => ({
+  const canon = (c: unknown) => {
+    const m = /(\d+)/.exec(String(c ?? ''))
+    return m ? `INV-${Number(m[1])}` : ''
+  }
+  const key = (firmId: unknown, name: unknown) =>
+    `${firmId}|${String(name ?? '').toLowerCase().replace(/\s+/g, ' ').trim()}`
+
+  /* What ghl_leads knows, indexed so a workbook row can pick up its closer
+     and its editable id when the same person exists on both sides. */
+  const operational = new Map<string, any>()
+  for (const r of leads.data ?? []) operational.set(key(r.firm_id, r.contact_name), r)
+
+  const wanted = invoice ? canon(invoice) : null
+  const workbook = (book.data ?? []).filter((w) => !wanted || canon(w.invoice_code) === wanted)
+
+  const rows = workbook.map((w) => {
+    const op = operational.get(key(w.firm_id, w.full_name))
+    if (op) operational.delete(key(w.firm_id, w.full_name))
+    return {
+      /* Null when the workbook names someone ghl_leads has never heard of.
+         The row still counts; it just cannot be edited from here. */
+      id: op?.id ?? null,
+      name: w.full_name || op?.contact_name || '(no name)',
+      phone: w.phone || op?.contact_phone || null,
+      firmId: w.firm_id,
+      firmName: firmName.get(w.firm_id) ?? '—',
+      invoiceCode: canon(w.invoice_code) || op?.invoice_code || null,
+      status: w.status,
+      isReplacement: w.status === 'replacement',
+      signedAt: w.signed_on,
+      closer: op?.closer || null,
+      otClose: op?.is_ot_close === true,
+      adName: op?.ad_name || null,
+      source: 'workbook' as const,
+    }
+  })
+
+  /* A lead ghl_leads calls signed that the workbook does not list. Kept and
+     marked, because it is either a case the firm was never billed for or a
+     tagging mistake — both worth seeing, neither worth silently dropping. */
+  const unlisted = [...operational.values()].map((r) => ({
     id: r.id,
     name: r.contact_name || '(no name)',
     phone: r.contact_phone || null,
@@ -49,12 +113,21 @@ export async function GET(req: NextRequest) {
     closer: r.closer || null,
     otClose: r.is_ot_close === true,
     adName: r.ad_name || null,
+    source: 'ghl-only' as const,
   }))
 
+  /* No workbook for this firm yet — fall back entirely to ghl_leads rather
+     than report a firm with cases as having none. */
+  const all = workbook.length > 0 ? [...rows, ...unlisted] : unlisted
+  all.sort((a, b) => String(b.signedAt ?? '').localeCompare(String(a.signedAt ?? '')))
+
   return NextResponse.json({
-    pcs: rows,
-    total: rows.length,
-    replacements: rows.filter(r => r.isReplacement).length,
+    pcs: all,
+    total: all.length,
+    replacements: all.filter(r => r.isReplacement).length,
+    /* So the page can say where the count came from. */
+    fromWorkbook: rows.length,
+    ghlOnly: unlisted.length,
   })
 }
 

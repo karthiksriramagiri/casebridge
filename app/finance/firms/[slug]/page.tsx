@@ -256,7 +256,7 @@ export default function FirmPage({ params }: { params: Promise<{ slug: string }>
                 </tr></thead>
                 <tbody>
                   {pcs.slice(0, 500).map((p: any) => (
-                    <tr key={p.id}>
+                    <tr key={p.id ?? `wb-${p.firmId}-${p.name}-${p.signedAt}`}>
                       {/* The Pacific day it signed — the day the book
                           tracks it to, not the UTC day it was written. */}
                       <td className="fin-num">{dayShort(financeDay(p.signedAt))}</td>
@@ -267,6 +267,12 @@ export default function FirmPage({ params }: { params: Promise<{ slug: string }>
                       <td>{p.closer ?? '—'}</td>
                       <td>{p.invoiceCode ?? '—'}</td>
                       <td className="n">
+                        {/* A case the workbook lists and ghl_leads has never
+                            seen has no operational row to write against, so
+                            it is shown and counted but not editable here. */}
+                        {!p.id ? (
+                          <span className="fin-fig-s">workbook only</span>
+                        ) : (
                         <CaseActions
                           id={p.id}
                           name={p.name}
@@ -279,6 +285,7 @@ export default function FirmPage({ params }: { params: Promise<{ slug: string }>
                              when a case changes, so both are reloaded. */
                           onChanged={() => { load(); if (firm?.id) loadCases(firm.id) }}
                         />
+                        )}
                       </td>
                     </tr>
                   ))}
