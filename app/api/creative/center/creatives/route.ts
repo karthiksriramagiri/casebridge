@@ -398,6 +398,11 @@ export async function GET(req: NextRequest) {
       const filled = saved.filter((c) => missing.has(c.account))
       if (filled.length > 0) {
         const names = failed.map((a: any) => a.label).join(', ')
+        /* What Meta actually said, not a guess at it. Every failure read as
+           "did not answer" — a timeout — including the rate limit, which is
+           the one case where the Refresh that sentence invites spends quota
+           that is already gone. */
+        const reasons = [...new Set(failed.map((a: any) => a.error).filter(Boolean))].join('; ')
         return NextResponse.json({
           ...payload,
           creatives: [...payload.creatives, ...filled].sort((a, b) => {
@@ -412,7 +417,9 @@ export async function GET(req: NextRequest) {
              missing something; this means it has everything, and part of it
              is not from this minute. */
           stale: true,
-          staleReason: `${names} did not answer, so those rows are from the last saved read`,
+          staleReason: reasons
+            ? `${names} — ${reasons}, so those rows are from the last saved read`
+            : `${names} did not answer, so those rows are from the last saved read`,
           error: null,
         })
       }

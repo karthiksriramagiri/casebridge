@@ -67,6 +67,36 @@ function isTransient(status: number | null, message: string | null): boolean {
   return !!message && /did not answer in time|Could not reach Meta/.test(message)
 }
 
+/* Meta puts the reason in the body, not the status.
+
+   A throttle arrives as a 403 (code 4, "Application request limit reached")
+   or a 400 (code 2, "Service temporarily unavailable"), so a status-only
+   check reads both as permanent and the caller reports "did not answer" —
+   which is how a rate limit came to be described to users as a timeout, with
+   a Refresh button that makes it worse.
+
+   Quota codes are reported rather than retried: another call inside the same
+   request spends quota that is already gone. Code 2 is Meta's own
+   intermittent error and is worth exactly one more attempt. */
+const RATE_LIMIT_CODES = new Set([4, 17, 32, 613])
+
+function metaError(json: any, status: number): { message: string; retryable: boolean } {
+  const e = json?.error
+  const code = typeof e?.code === 'number' ? e.code : null
+  const rateLimited = code !== null && RATE_LIMIT_CODES.has(code)
+
+  if (rateLimited) {
+    return { message: 'Meta is rate-limiting this app — too many API requests', retryable: false }
+  }
+  if (code === 2) {
+    return { message: 'Meta is temporarily unavailable', retryable: true }
+  }
+  return {
+    message: e?.message || `Meta returned HTTP ${status}`,
+    retryable: e?.is_transient === true || isTransient(status, null),
+  }
+}
+
 export interface MetaFetchOptions {
   budget: MetaBudget
   /** Cap for one attempt. The budget still wins when it is lower. */
@@ -105,10 +135,14 @@ export async function metaFetch(
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || json?.error) {
-        const message = json?.error?.message || `Meta returned HTTP ${res.status}`
-        if (isTransient(res.status, null) && attempt < retries && !budget.expired()) {
+        const { message, retryable } = metaError(json, res.status)
+        if (retryable && attempt < retries && !budget.expired()) {
           lastError = message
           console.warn(`[meta:${label}] ${message} — retrying`)
+          /* A beat before trying again. Meta's intermittent error clears on
+             its own and an instant retry usually lands inside the same
+             blip; the budget still caps how long this can cost. */
+          await new Promise(r => setTimeout(r, Math.min(1_000, budget.remaining())))
           continue
         }
         console.error(`[meta:${label}] ${message}`)
