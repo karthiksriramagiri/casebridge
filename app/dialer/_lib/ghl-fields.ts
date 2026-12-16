@@ -61,11 +61,11 @@ export const CF_LABELS: Record<string, string> = {
 // "dateOfBirth" is a standard GHL contact field (not custom) — handled separately in intake-fill.
 export const INTAKE_FIELDS: Record<string, { label: string; hint: string }> = {
   // Required intake questions
-  '5VwvlYSs6mUbidJTi8dt': { label: 'Incident Notes',                hint: 'Detailed narrative of how the accident happened. Include who hit who, road conditions, direction of travel, and any other relevant details the client described.' },
+  '5VwvlYSs6mUbidJTi8dt': { label: 'Incident Notes',                hint: 'Plain high-level overview of how the accident happened and the surrounding facts. No quotes from the call. Only what was actually asked and answered — never weather, road conditions or anything else nobody raised.' },
   tIy7Mj5kC1TnlyxEku5h:  { label: 'Emergency Contact',             hint: 'Name and phone number of emergency contact person' },
   CquRmjr60UaEIjP9DD2F:  { label: 'Date of Accident',              hint: 'Date in YYYY-MM-DD format' },
-  u4Lay3oKulSMOwZilE3a:  { label: 'Worked With Law Firm?',         hint: '"Yes" or "No"' },
-  s5WfL5WGmy99OgqaYpU9:  { label: 'Current Attorney / Firm',       hint: 'Name of attorney or law firm, if any' },
+  u4Lay3oKulSMOwZilE3a:  { label: 'Worked With Law Firm?',         hint: 'Did they actually SIGN with a firm for this accident? "Yes" or "No" — talking to one, or being called by one, is "No".' },
+  s5WfL5WGmy99OgqaYpU9:  { label: 'Current Attorney / Firm',       hint: 'If they did not sign with a firm: exactly "N/A". If they did: the firm name followed by the reason they are leaving in brackets, e.g. "Smith Law (not returning calls)".' },
   zy3E3xzsezWpYfbyGnTW:  { label: 'Police Report Completed',       hint: '"Yes" or "No"' },
   hH9PxVS7xbpVqdXClUmU:  { label: 'Police Report #',               hint: 'Police report number and department name' },
   YO3Pu5k1EK2q1cFFspnz:  { label: 'Witnesses / Video',             hint: 'Witness names, contact info, or mention of dash cam / surveillance video' },
@@ -76,21 +76,38 @@ export const INTAKE_FIELDS: Record<string, { label: string; hint: string }> = {
   fakaJ96RTgbuv3lS8cnN:  { label: 'Vehicle Damaged?',              hint: '"Yes" or "No"' },
   mZRX8UhpoFh3qQxqbtDo:  { label: 'Were You Insured?',             hint: '"Yes" or "No"' },
   it3evcqCdkzSU0ubO1qn:  { label: 'Accepted Insurance Money?',     hint: '"Yes" or "No"' },
-  KLl22odyp1f3TDs60zGh:  { label: "At-Fault Driver's Insurance",   hint: 'Name of the at-fault driver\'s insurance company' },
-  JjOQB8FzbL3oWKTv87ge:  { label: "Client's Auto Insurance",       hint: 'Name of the client\'s own auto insurance company' },
+  KLl22odyp1f3TDs60zGh:  { label: "At-Fault Driver's Insurance",   hint: 'The carrier name and any policy/claim detail given. If coverage was confirmed but the carrier was not named, "Confirmed Insured". Otherwise "Pending confirmation". Never "not mentioned".' },
+  JjOQB8FzbL3oWKTv87ge:  { label: "Client's Auto Insurance",       hint: 'The carrier name and any policy/claim detail given. If coverage was confirmed but the carrier was not named, "Confirmed Insured". Otherwise "Pending confirmation". Never "not mentioned".' },
   // Additional fields
   '91X4LCiQ53bPjS52i0sg': { label: 'City of Accident',             hint: 'City where the accident happened' },
-  X6tTJYIWHS1PYiKQZxFq:  { label: 'PC Call Back Time',             hint: 'Date and time the client requested a callback, if mentioned' },
+  X6tTJYIWHS1PYiKQZxFq:  { label: 'PC Call Back Time',             hint: 'Must START with the word "at" — this drops into a sentence in the email. e.g. "at anytime between 2PM - 5PM", "at 12PM on 12/15".' },
   dd7SAkCv7ffp1BnOsldH:  { label: "Client's Address",              hint: 'Client\'s home address' },
-  RA5qCQ7Eh9HKodl508vL:  { label: "Driver's License",              hint: 'Client\'s driver license number and state' },
-  NKTAnB2vDMMxs5BsEOJX:  { label: 'Vehicle Info',                  hint: 'Year, make, model, and color of client\'s vehicle' },
-  ytrqG1b0D1BVXf0tPtaY:  { label: 'License Plate',                 hint: 'Client\'s license plate number' },
-  u42ugUuWhr2NI64HW0uI:  { label: 'Vehicle Location',              hint: 'Where the vehicle is now (tow yard name, home, body shop, etc.)' },
-  nHz4hxklQ5GhDE0KD1Jj:  { label: 'Vehicle Damage Description',    hint: 'Description of damage to the vehicle (rear-end damage, front bumper, driver side, etc.)' },
-  '4FY0cD8CIVa85yPRFUDI': { label: 'Estimated Time of Accident',   hint: 'Time of day the accident occurred (e.g. "3:00 PM", "morning", "around 5pm")' },
+  RA5qCQ7Eh9HKodl508vL:  { label: "Driver's License",              hint: 'The licence number and state if given, otherwise exactly "Pending". Nothing else.' },
+  NKTAnB2vDMMxs5BsEOJX:  { label: 'Vehicle Info',                  hint: 'The exact vehicle (year, make, model, colour) if stated. Otherwise whose vehicle it was: "Client\'s vehicle", "Friend\'s vehicle", "Mother\'s vehicle", etc.' },
+  ytrqG1b0D1BVXf0tPtaY:  { label: 'License Plate',                 hint: 'The plate number if given, otherwise exactly "Pending". Nothing else.' },
+  u42ugUuWhr2NI64HW0uI:  { label: 'Vehicle Location',              hint: 'Either "Towed away" or "With [person]" — e.g. "With client", "With mother". Nothing else.' },
+  nHz4hxklQ5GhDE0KD1Jj:  { label: 'Vehicle Damage Description',    hint: 'Where and how the vehicle was damaged (rear-end damage, front bumper, driver side, etc.). ALWAYS fill this when damage is described anywhere in the evidence or visible in a photo.' },
+  '4FY0cD8CIVa85yPRFUDI': { label: 'Estimated Time of Accident',   hint: 'Time of day the accident occurred (e.g. "3:00 PM", "morning", "around 5pm"), otherwise exactly "Not specified".' },
   swvVdZRlyMpVxrO9sLsK:  { label: 'Passengers in Vehicle',         hint: 'Number of passengers and their names if mentioned' },
-  ANMwrqQQmh1RcTr34HDC:  { label: 'Accident Location',             hint: 'Specific street, intersection, freeway, or landmark where the accident happened' },
+  ANMwrqQQmh1RcTr34HDC:  { label: 'Accident Location',             hint: 'Just the place — a street, intersection, freeway or city. No retelling of how the client described getting there. With nothing more specific, use the City of Accident value.' },
   M9aUntlXM7l892OCoaUW:  { label: 'At-Fault Driver Info',          hint: 'Name, description, or any details about the at-fault driver' },
+}
+
+/* Fields that carry their own wording when the evidence is silent.
+
+   Everything else falls back to the generic "Not discussed — needs follow-up"
+   marker, which is right for a field nobody has a convention for and wrong
+   for these: the firm reads them on a form where "Pending" is a status and a
+   sentence of apology is noise. The prompt asks for these too, but the value
+   is forced here as well — a model that forgets, or that answers null, must
+   not be able to put the generic marker into a field with a house style. */
+export const FIELD_PLACEHOLDERS: Record<string, string> = {
+  RA5qCQ7Eh9HKodl508vL:   'Pending',               // Driver's License
+  ytrqG1b0D1BVXf0tPtaY:   'Pending',               // License Plate
+  '4FY0cD8CIVa85yPRFUDI': 'Not specified',         // Estimated Time of Accident
+  JjOQB8FzbL3oWKTv87ge:   'Pending confirmation',  // Client's Auto Insurance
+  KLl22odyp1f3TDs60zGh:   'Pending confirmation',  // At-Fault Driver's Insurance
+  s5WfL5WGmy99OgqaYpU9:   'N/A',                   // Current Attorney / Firm
 }
 
 // Reverse map: label → field ID
