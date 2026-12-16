@@ -41,7 +41,6 @@ const TEMPLATE_IDS: Record<string, number> = {
   lhp_s:     3810063, // Larry H. Parker Contingency Agreement - Spanish
   jm:        5422865, // Jacoby & Meyers Agreement
   cowen:     5496003, // Cowen Law Agreement
-  fears:     4119907, // Fears Dudley Contingency Agreement
   bernard:   5622399, // Bernard Law Agreement
   eb:        4070689, // Ed Bernstein Law Onboarding Document
   dkl:       7208313, // DK Law Onboarding Agreement
@@ -52,6 +51,29 @@ const TEMPLATE_IDS: Record<string, number> = {
    dialer showed "Failed to send DocuSeal — check console". The firm is
    archived in the firm list and not being advertised for; it is better off
    out of the chooser than offering a button that cannot work. */
+
+/* DocuSeal takes E.164 and nothing else.
+
+   It answers anything else with 422 "phone should start with +<country code>
+   and contain only digits", which this route turned into a 502 and the
+   dialer showed as "Failed to send DocuSeal — check console". The guard here
+   was `phone.replace(/\D/g, '').length >= 10`, which counts digits without
+   looking at their shape, so "5625059803" and "(562) 505-9803" — both of
+   which GHL stores — passed it and were rejected downstream.
+
+   Ten digits are North American and get +1. Eleven beginning with 1 are the
+   same number already carrying its country code. Anything else returns empty
+   rather than a guess, so the submission goes out with no phone instead of
+   one DocuSeal will refuse. */
+function toE164(raw: unknown): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  const digits = s.replace(/\D/g, '')
+  if (s.startsWith('+')) return digits.length >= 10 ? `+${digits}` : ''
+  if (digits.length === 10) return `+1${digits}`
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`
+  return ''
+}
 
 function ghlHeaders() {
   const key = (process.env.GHL_API_KEY ?? '').trim()
@@ -117,15 +139,16 @@ export async function POST(req: NextRequest) {
   // 1. Create DocuSeal submission via API
   const now = new Date()
   const todayFmt = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`
+  const smsPhone = toE164(phone)
   const submissionBody = {
     template_id: templateId,
     send_email: !!email,
-    send_sms: !!phone && phone.replace(/\D/g, '').length >= 10,
+    send_sms: !!smsPhone,
     submitters: [
       {
         role: 'First Party',
         email: email || undefined,
-        phone: phone && phone.replace(/\D/g, '').length >= 10 ? phone : undefined,
+        phone: smsPhone || undefined,
         name: fullName,
         values: {
           'Full Name':        fullName,
@@ -155,7 +178,11 @@ export async function POST(req: NextRequest) {
 
     if (!dsRes.ok) {
       console.error('[docuseal] API error', dsRes.status, dsData)
-      return NextResponse.json({ error: 'DocuSeal API failed', detail: dsData }, { status: 502 })
+      /* DocuSeal says exactly what it objected to; carrying that message out
+         is the difference between a rep knowing the phone number is wrong
+         and a rep being told to check a console they cannot see. */
+      const why = dsData?.error || dsData?.message || `DocuSeal ${dsRes.status}`
+      return NextResponse.json({ error: why, detail: dsData }, { status: 502 })
     }
 
     // Response is an array of submitters
@@ -171,14 +198,15 @@ export async function POST(req: NextRequest) {
   if (passengers?.length) {
     for (const p of passengers) {
       if (!p.name) continue
+      const pPhone = toE164(p.phone)
       const pBody = {
         template_id: templateId,
         send_email: false,
-        send_sms: !!p.phone && p.phone.replace(/\D/g, '').length >= 10,
+        send_sms: !!pPhone,
         submitters: [
           {
             role: 'First Party',
-            phone: p.phone && p.phone.replace(/\D/g, '').length >= 10 ? p.phone : undefined,
+            phone: pPhone || undefined,
             name: p.name,
             values: {
               'Full Name':        p.name,

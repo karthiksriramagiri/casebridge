@@ -240,7 +240,9 @@ export default function DocuSealPage() {
       }, 3000)
     } catch (e) {
       console.error('[DocuSeal] send error', e)
-      alert('Failed to send DocuSeal — check console')
+      /* The reason, not a referral to the console — this fires mid-call and
+         the rep needs to know whether to fix the number or call someone. */
+      alert(`Failed to send DocuSeal — ${(e as Error).message}`)
     } finally {
       setSending(false)
     }
