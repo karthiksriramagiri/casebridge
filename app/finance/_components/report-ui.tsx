@@ -15,13 +15,17 @@ const tone = (n: number | null) => (n === null ? '' : n > 0 ? 'pos' : n < 0 ? 'n
 
 /** A figure with its change against the comparison window underneath. */
 function Delta({
-  current, previous, invert, complete = true,
+  current, previous, invert, complete = true, unit = 'money',
 }: {
-  current: Cents
-  previous: Cents | null
+  current: Cents | number
+  previous: Cents | number | null
   invert?: boolean
   /** False when the comparison window reaches back past the first data. */
   complete?: boolean
+  /* Every figure on this row was money until cases joined it, so the
+     baseline was formatted as money unconditionally — which rendered a
+     prior month of 71 cases as "vs $0.71". */
+  unit?: 'money' | 'count'
 }) {
   if (previous === null) return <span className="fin-fig-s">no comparison</span>
   /* Zero is not a baseline. Growth from nothing is undefined, and "— vs $0"
@@ -37,17 +41,16 @@ function Delta({
   return (
     <span className={`fin-kpi-d ${tone(good)}`}>
       {pct === null ? '—' : `${pct > 0 ? '↑' : pct < 0 ? '↓' : ''} ${formatPct(Math.abs(pct))}`}
-      <span className="muted">vs {formatUSDCompact(previous)}</span>
+      <span className="muted">
+        vs {unit === 'count' ? previous.toLocaleString('en-US') : formatUSDCompact(previous)}
+      </span>
     </span>
   )
 }
 
-const caseCount = (n: number) => `${n.toLocaleString('en-US')} case${n === 1 ? '' : 's'}`
-
 export function KpiCards({ report }: { report: ReportData }) {
   const prev = report.comparison?.metrics ?? null
   const m = report.current
-  const onCases = report.meta.filters.basis === 'cases'
   /* What a cost is as a share of the revenue it was spent to earn. Beside
      the figure rather than under it: a cost is read against revenue every
      time, and making the reader do that division themselves is how two
@@ -61,19 +64,40 @@ export function KpiCards({ report }: { report: ReportData }) {
     /** The figure's own unit of meaning, set beside it: a count, a share. */
     suffix?: string
     cls?: string
-    prev: Cents | null
-    cur: Cents
+    prev: Cents | number | null
+    cur: Cents | number
     invert?: boolean
+    unit?: 'money' | 'count'
   }[] = [
     {
       label: 'Revenue',
       value: formatUSD(m.revenue),
-      /* The count, on the basis that is made of counts. On the invoiced
-         basis the cases are still delivered but they are not what this
-         figure is — pairing them would read as $612,500 from 70 cases. */
-      suffix: onCases ? caseCount(m.cases) : undefined,
+      /* No longer the count — it has a card of its own now, and the same
+         number twice in adjacent figures reads as a mistake. */
+      suffix: undefined,
       cur: m.revenue,
       prev: prev?.revenue ?? null,
+    },
+    /* Cases signed, on every basis.
+
+       It was only ever a suffix on Revenue, and only when the report was
+       built on the case basis — so the invoiced basis, which is the one
+       the page opens on, showed the delivery count nowhere. "How many did
+       we sign this month" is the first question anyone asks of this page
+       and it was the one figure they had to change a setting to see.
+
+       Counted from the firms' own workbooks, the same list each invoice is
+       argued from; a replacement is a swap rather than a delivery and does
+       not count. See lib/finance/reporting/load.ts. */
+    {
+      label: 'Cases signed',
+      value: m.cases.toLocaleString('en-US'),
+      /* A stated figure says so on its face. Without this the per-firm
+         column below adds up to something else and reads as a bug. */
+      suffix: report.declaredCases ? 'declared' : undefined,
+      cur: m.cases,
+      prev: prev?.cases ?? null,
+      unit: 'count' as const,
     },
     {
       label: 'Advertising',
@@ -140,7 +164,7 @@ export function KpiCards({ report }: { report: ReportData }) {
               {c.value}
               {c.suffix && <span className="fin-fig-x">{c.suffix}</span>}
             </div>
-            <Delta current={c.cur} previous={c.prev} invert={c.invert} complete={report.comparison?.dataComplete !== false} />
+            <Delta current={c.cur} previous={c.prev} invert={c.invert} unit={c.unit} complete={report.comparison?.dataComplete !== false} />
           </div>
         ))}
         <div className="fin-fig">
@@ -172,6 +196,17 @@ export function KpiCards({ report }: { report: ReportData }) {
           </div>
         )}
       </div>
+      {/* Where the headline count came from, when it did not come from the
+          workbooks. Said once, under the figures it affects, so nobody has
+          to work out why the firm rows sum to something else. */}
+      {report.declaredCases && (
+        <p className="fin-note">
+          Cases signed is a declared figure — {report.declaredCases.note}. The firms’
+          case management workbooks currently hold{' '}
+          {report.declaredCases.counted.toLocaleString('en-US')}, which is what the
+          per-firm rows, the trend and invoice delivery below are counted from.
+        </p>
+      )}
     </>
   )
 }

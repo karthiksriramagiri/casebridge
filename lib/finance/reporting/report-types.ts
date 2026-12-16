@@ -171,6 +171,11 @@ export interface ReportData {
     invoiceOptions: { id: string; number: string; firmId: string; periodStart: ISODate; periodEnd: ISODate }[]
   }
   current: Metrics
+  /* Set when the month's case count was stated rather than counted from
+     the firms' workbooks. The page says so where the figure appears: the
+     per-firm rows still carry what the workbooks hold, so without a note
+     the column does not add up to its own total and reads as a bug. */
+  declaredCases: { cases: number; counted: number; note: string } | null
   comparison: ComparisonInfo | null
   /** Cost per acquisition since cost tracking began. Not range-scoped. */
   cpa: CpaSummary | null

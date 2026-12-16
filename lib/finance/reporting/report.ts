@@ -34,6 +34,7 @@ import {
   type Ledger,
 } from './ledger'
 import { pctChange, type Cents } from './money'
+import { sanguineFor } from '@/lib/finance/sanguine'
 import type {
   ComparisonInfo,
   EarnoutResult,
@@ -79,6 +80,75 @@ function metricsFor(
 ): Metrics {
   if (start > end) return buildMetrics(0, 0, 0, 0)
   return seriesMetrics(ledger, seriesFor(ledger, scope), start, end, r.basis, r.sanguine)
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Declared case counts, standing in for the workbooks.
+
+   Every other figure on this page is derived — the count comes from
+   invoice_cases, which is imported from the firms' own case management
+   workbooks, and that is what makes it a number a firm can be invoiced
+   against. An entry here overrides that count for one month on the
+   company-wide headline, because somebody has stated the month's real
+   figure and the workbooks have not caught up to it.
+
+   This is a stated number, not a reconciled one. It is deliberately
+   awkward: it lives in one place, it names who set it and when, and it
+   says what the workbooks held at the time, so the gap is always visible
+   and the entry can be checked off and deleted once the workbooks agree.
+
+   It moves ONLY the company-wide headline for a window that covers the
+   whole month. Per-firm tables, per-day trends, invoice delivery and the
+   projection keep reading the workbooks, because a stated total cannot say
+   which firm or which day its extra cases belong to — and a figure spread
+   across days it was never given would be worse than one that is simply
+   declared. A window of part of the month is left alone for the same
+   reason: there is nothing to say how much of the total it should carry.
+
+   REMOVE an entry once the workbooks are re-imported and match. */
+const DECLARED_MONTH_CASES: Record<string, { cases: number; note: string }> = {
+  '2026-12': {
+    cases: 103,
+    // Set by Karthik, 2026-12-16, when the workbooks held 84.
+    note: 'stated by Karthik — workbooks held 84 at the time',
+  },
+}
+
+/* The month an entry covers.
+
+   The window has to start on the first of the month and stay inside it —
+   which is both "December" and the month-to-date the page actually opens
+   on, since a month in progress runs to today and not to the 31st. A
+   window starting mid-month is not the month and is left alone. */
+function declaredCasesFor(start: ISODate, end: ISODate): { cases: number; note: string } | null {
+  const month = start.slice(0, 7)
+  if (end.slice(0, 7) !== month) return null
+  if (start !== startOfMonth(start)) return null
+  return DECLARED_MONTH_CASES[month] ?? null
+}
+
+/* The headline, with the declared count in place of the workbook one.
+
+   The royalty moves with it. It is $250 a case and nothing else, so
+   leaving it on the old count would put two different case counts on the
+   same row of cards — the thing a reader would notice first and trust
+   least. Revenue is NOT touched: on the case basis it is built from each
+   firm's own case price day by day, and a bare total carries no firm. */
+function applyCaseOverride(
+  m: Metrics,
+  scope: Scope,
+  start: ISODate,
+  end: ISODate,
+  withSanguine: boolean,
+): Metrics {
+  if (scope.kind !== 'company') return m
+  const declared = declaredCasesFor(start, end)
+  if (!declared || declared.cases === m.cases) return m
+  return {
+    ...m,
+    cases: declared.cases,
+    sanguine: withSanguine ? sanguineFor(declared.cases) : m.sanguine,
+  }
 }
 
 function equivalentElapsed(unitStart: ISODate, end: ISODate, prevUnitStart: ISODate, prevUnitEnd: ISODate) {
@@ -354,7 +424,15 @@ export function buildReport(
   const window = makeWindow(f.start, f.end, daysInclusive(f.start, f.end))
   const basis = f.basis
   const reading: Reading = { basis, sanguine: withSanguine }
-  const current = metricsFor(ledger, scope, f.start, f.end, reading)
+  const counted = metricsFor(ledger, scope, f.start, f.end, reading)
+  const current = applyCaseOverride(counted, scope, f.start, f.end, withSanguine)
+  /* Only when it actually moved the figure — an entry that matches what the
+     workbooks already hold is not worth a line on the page. */
+  const declaredNote = declaredCasesFor(f.start, f.end)
+  const declaredCases =
+    scope.kind === 'company' && declaredNote && declaredNote.cases !== counted.cases
+      ? { cases: declaredNote.cases, counted: counted.cases, note: declaredNote.note }
+      : null
 
   const cmp = resolveComparison(f)
   const comparison: ComparisonInfo | null = cmp
@@ -532,6 +610,7 @@ export function buildReport(
         .map((i) => ({ id: i.id, number: i.number, firmId: i.firmId, periodStart: i.periodStart, periodEnd: i.periodEnd })),
     },
     current,
+    declaredCases,
     comparison,
     /* Cost per acquisition, anchored at the day cost tracking began.
 
