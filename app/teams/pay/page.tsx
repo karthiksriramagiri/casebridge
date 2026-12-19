@@ -8,6 +8,14 @@ import TeamsShell from '../dashboard/TeamsShell'
 import TimeclockWidget from '../dashboard/TimeclockWidget'
 import { PageHeader, PageBody } from '@/app/teams/_components/shared'
 
+/* The last day of a period, for display.
+
+   `end` is exclusive everywhere it is computed — a fortnight ending Dec 11
+   is stored as Dec 12 so a `date < end` query keeps Dec 11 in. Printing it
+   raw read as "Nov 28 - Dec 12", a fortnight of fifteen days. */
+const lastDay = (isoExclusiveEnd: string) =>
+  new Date(new Date(isoExclusiveEnd + 'T00:00:00Z').getTime() - 86400000).toISOString().slice(0, 10)
+
 interface CaseEntry {
   id: string; name: string; date: string; commission: number; tier?: number; closeNumber?: number
   /** The day its replacement window closes. */
@@ -219,7 +227,7 @@ function CreativePayView({ data, teamType, timeclockEnabled }: {
       <TeamsShell timeclockEnabled={timeclockEnabled} teamType={teamType}>
       <PageHeader
         title="Pay"
-        description={`Period ${format(parseISO(period.start), 'MMM d')} – ${format(parseISO(period.end), 'MMM d, yyyy')} · next paycheck ${period.nextPayDate}`}
+        description={`Period ${format(parseISO(period.start), 'MMM d')} – ${format(parseISO(lastDay(period.end)), 'MMM d, yyyy')} · next paycheck ${period.nextPayDate}`}
       />
       <PageBody>
 
@@ -307,7 +315,7 @@ function CreativePayView({ data, teamType, timeclockEnabled }: {
                       <div>
                         <p className="font-semibold text-foreground">{p.payDate}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {format(parseISO(p.start), 'MMM d')} – {format(parseISO(p.end), 'MMM d, yyyy')}
+                          {format(parseISO(p.start), 'MMM d')} – {format(parseISO(lastDay(p.end)), 'MMM d, yyyy')}
                         </p>
                         <div className="flex gap-4 mt-1 text-xs text-muted-foreground">
                           <span>Salary: <span className="font-semibold text-foreground/90">{fmt$(p.salary)}</span></span>
@@ -431,7 +439,7 @@ export default function PayPage() {
       <TeamsShell timeclockEnabled={timeclockEnabled} teamType={teamType}>
       <PageHeader
         title="Pay"
-        description={`Period ${format(parseISO(period.start), 'MMM d')} – ${format(parseISO(period.end), 'MMM d, yyyy')} · next paycheck ${period.nextPayDate}`}
+        description={`Period ${format(parseISO(period.start), 'MMM d')} – ${format(parseISO(lastDay(period.end)), 'MMM d, yyyy')} · next paycheck ${period.nextPayDate}`}
       />
       <PageBody>
 
@@ -586,7 +594,7 @@ export default function PayPage() {
                       <div>
                         <p className="font-semibold text-foreground">{p.payDate}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {format(parseISO(p.start), 'MMM d')} – {format(parseISO(p.end), 'MMM d, yyyy')}
+                          {format(parseISO(p.start), 'MMM d')} – {format(parseISO(lastDay(p.end)), 'MMM d, yyyy')}
                         </p>
                         <div className="flex gap-4 mt-1 text-xs text-muted-foreground">
                           <span>{p.hours.toFixed(2)}h × $5/hr = <span className="font-semibold text-foreground/90">{fmt$(p.hourlyPay)}</span></span>
