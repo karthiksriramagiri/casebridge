@@ -56,7 +56,51 @@ export const PERIOD_START_OVERRIDES: Record<string, string> = {
    being moved, not the new one. */
 const SCHEDULE_SHIFTS: { from: string; days: number; why: string }[] = [
   { from: '2026-10-09', days: 7, why: 'October payout runs to Oct 16' },
+  { from: '2026-12-04', days: 7, why: 'pay moves a week back from the work it covers — see PAY_LAG_DAYS' },
 ]
+
+/* The week between the end of the work and the day it is paid.
+
+   The period used to end on payday: people were paid on Friday for hours
+   worked up to that same Friday, which left no time to check a timesheet
+   or settle a commission before the money went out. It now ends a week
+   earlier — Fri Dec 18 pays Nov 28 through Dec 11, Fri Jan 1 pays Dec 12
+   through Dec 25 — so a fortnight is closed and reviewable before it is
+   paid. The fortnight itself is unchanged in length.
+
+   The pay dates move with it rather than the periods sliding underneath
+   them, which is what SCHEDULE_SHIFTS above does: Dec 11 becomes Dec 18
+   and every later date follows, while Nov 27 and everything before it
+   keeps the schedule it was actually paid on. */
+export const PAY_LAG_DAYS = 7
+
+/* The first pay date that pays a week in arrears.
+
+   Pay dates before this one are left exactly as they were paid: their
+   period still runs from the previous pay date up to their own. A rule
+   applied backwards would rewrite fortnights that have already been paid
+   and re-cut the commission windows inside them. */
+const PAY_LAG_FROM = '2026-12-18'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const iso = (d: Date) => d.toISOString().slice(0, 10)
+
+/* The fortnight a given pay date pays for, as [start, end).
+
+   `end` is exclusive, the way every caller already queries it — a period
+   ending Dec 11 returns Dec 12, so `date < end` keeps Dec 11 in. */
+export function payPeriodFor(payDate: Date, prevPayDate: Date | null): { start: Date; end: Date } {
+  const key = iso(payDate)
+  if (key >= PAY_LAG_FROM) {
+    const end = new Date(payDate.getTime() - (PAY_LAG_DAYS - 1) * DAY_MS)
+    return { start: new Date(end.getTime() - TWO_WEEKS_MS), end }
+  }
+  const override = PERIOD_START_OVERRIDES[key]
+  return {
+    start: override ? new Date(`${override}T00:00:00Z`) : (prevPayDate ?? payDate),
+    end: payDate,
+  }
+}
 
 /** Days of accumulated shift that apply to an unshifted pay date. */
 function shiftMsFor(unshiftedMs: number): number {
@@ -95,24 +139,47 @@ export function recentPayDates(now: Date, periodsBack = 8): Date[] {
   return dates.sort((a, b) => a.getTime() - b.getTime())
 }
 
-/** Returns the next payment date (on/after today) */
+/* The next payment date, counting today.
+
+   Compared by date and not by timestamp: a pay date is stamped at
+   midnight UTC, so an instant-comparison made payday roll to the one
+   after it the moment the day began — on the morning of Fri Dec 18 the
+   page said the next payday was Jan 1 and showed the fortnight after the
+   one being paid that day. A payday is the next payday until it is over. */
 export function nextPaymentDate(now = new Date()): Date {
-  const todayMs = now.getTime()
+  const today = iso(now)
   const dates = nearbyPayDates(now)
-  return dates.find(d => d.getTime() >= todayMs) ?? dates[dates.length - 1]
+  return dates.find(d => iso(d) >= today) ?? dates[dates.length - 1]
 }
 
-/** Returns the start of the current pay period (the pay date before today) */
-export function currentPayPeriodStart(now = new Date()): Date {
-  const nextPay = nextPaymentDate(now)
-  const nextPayStr = nextPay.toISOString().slice(0, 10)
-  if (PERIOD_START_OVERRIDES[nextPayStr]) {
-    return new Date(PERIOD_START_OVERRIDES[nextPayStr])
-  }
-  const todayMs = now.getTime()
+/** The pay date immediately before `payDate`, for the legacy period shape. */
+function payDateBefore(payDate: Date, now: Date): Date | null {
   const dates = nearbyPayDates(now)
-  const prev = [...dates].reverse().find(d => d.getTime() < todayMs)
-  return prev ?? dates[0]
+  return [...dates].reverse().find(d => d.getTime() < payDate.getTime()) ?? null
+}
+
+/* The fortnight the next payday pays for.
+
+   It is the period of the NEXT pay date rather than the span since the
+   last one, because the two stopped being the same thing when pay moved a
+   week behind the work: on Fri Dec 18 the fortnight being paid is Nov 28
+   to Dec 11, which closed a week ago. */
+export function currentPayPeriod(now = new Date()): { start: Date; end: Date } {
+  const nextPay = nextPaymentDate(now)
+  return payPeriodFor(nextPay, payDateBefore(nextPay, now))
+}
+
+/** Start of the fortnight the next payday covers. */
+export function currentPayPeriodStart(now = new Date()): Date {
+  return currentPayPeriod(now).start
+}
+
+/* Exclusive end of that fortnight.
+
+   Callers used `nextPaymentDate` for this, which is only the same date
+   while pay lands on the day the work stops. */
+export function currentPayPeriodEnd(now = new Date()): Date {
+  return currentPayPeriod(now).end
 }
 
 /* The Eastern calendar date, which is the day a shift belongs to.

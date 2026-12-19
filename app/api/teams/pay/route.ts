@@ -2,12 +2,11 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as adminClient } from '@supabase/supabase-js'
 import {
-  currentPayPeriodStart, nextPaymentDate, fmtPayDate,
-  billableHoursForDay, recentPayDates,
+  currentPayPeriod, nextPaymentDate, fmtPayDate,
+  billableHoursForDay, recentPayDates, payPeriodFor,
   tierCommission,
   STANDARD_HOURLY,
   DEFAULT_REPLACEMENT_WINDOW_DAYS,
-  PERIOD_START_OVERRIDES,
 } from '@/lib/pay'
 import { reconnectBonusesFor, reconnectDeductionsFor, closerShareCents } from '@/lib/mia/reconnect-bonus'
 
@@ -29,18 +28,30 @@ export async function GET() {
   const now = new Date()
   const nowMs = now.getTime()
   const todayStr = now.toISOString().slice(0, 10)
-  const periodStart = currentPayPeriodStart(now)
-  const periodEnd   = nextPaymentDate(now)
+  /* The day the money lands, and the fortnight it pays for. Two dates now
+     rather than one: pay runs a week behind the work it covers, so the
+     cheque dated Dec 18 is for Nov 28 to Dec 11. Hours are counted over
+     the fortnight; a commission clears against the pay date. */
+  const payDate     = nextPaymentDate(now)
+  const { start: periodStart, end: periodEnd } = currentPayPeriod(now)
   const periodStartStr = periodStart.toISOString().slice(0, 10)
   const periodEndStr   = periodEnd.toISOString().slice(0, 10)
 
   // Build list of previous completed pay periods (last 4)
   const allPayDates = recentPayDates(now, 4)
-  const pastDates = allPayDates.filter(d => d.getTime() < nowMs)
-  const completedPeriods: { start: Date; end: Date }[] = []
-  for (let i = 0; i < pastDates.length - 1; i++) {
-    if (pastDates[i + 1].getTime() <= periodStart.getTime()) {
-      completedPeriods.push({ start: pastDates[i], end: pastDates[i + 1] })
+  const pastDates = allPayDates.filter(d => d.getTime() < payDate.getTime())
+  const completedPeriods: { payDate: Date; start: Date; end: Date }[] = []
+  for (let i = 0; i < pastDates.length; i++) {
+    const p = payPeriodFor(pastDates[i], i > 0 ? pastDates[i - 1] : null)
+    /* The oldest date in the window has no predecessor to measure a legacy
+       period from, so it would read as starting on its own pay date. It is
+       the edge of the list, not a fortnight anyone worked. */
+    if (p.start.getTime() >= p.end.getTime()) continue
+    /* Only fortnights that finished before the one being paid now. A
+       period is identified by its pay date, not by the gap between two of
+       them — those stopped being the same span once pay moved back. */
+    if (p.end.getTime() <= periodStart.getTime()) {
+      completedPeriods.push({ payDate: pastDates[i], ...p })
     }
   }
   const prevPeriods = completedPeriods.slice(-4)
@@ -127,14 +138,41 @@ export async function GET() {
   }
   const caseSeen = new Set<string>()
 
+  /* Cases that were replaced, kept rather than dropped.
+
+     A replaced case used to vanish from this page entirely, so a rep's
+     cheque went down overnight with nothing on it to say which case had
+     gone or why — the only way to find out was to ask. They are listed
+     now, marked replaced and paying nothing, which is what a replacement
+     has earned since Jun 13 2026.
+
+     They stay out of every total and out of the tier numbering: a
+     replacement is a case swapped for another, so counting it would move
+     every later close of the month up a place it did not earn. */
+  const replacedCases: { id: string; name: string; date: string }[] = []
+
   // First pass: collect all non-replacement signed cases
   const rawCases: { id: string; name: string; date: string; eligibleAt: Date; monthKey: string }[] = []
   for (const c of casesRes.data || []) {
     if (!c.qualified_at) continue
-    const isReplacement = (c.case_status || '').toLowerCase() === 'replacement'
-    if (isReplacement) continue
 
     const dedupeKey = `${(c.contact_name || '').toLowerCase()}|${c.qualified_at.slice(0, 10)}`
+
+    const isReplacement = (c.case_status || '').toLowerCase() === 'replacement'
+    if (isReplacement) {
+      /* Deduped against itself only — a replaced case that also has a
+         live row under the same name and day is the same case twice, and
+         the live one is the one that counts. */
+      if (!replacedCases.some(r => `${r.name.toLowerCase()}|${r.date}` === dedupeKey)) {
+        replacedCases.push({
+          id: c.id,
+          name: c.contact_name || 'Unknown',
+          date: c.qualified_at.slice(0, 10),
+        })
+      }
+      continue
+    }
+
     if (caseSeen.has(dedupeKey)) continue
     caseSeen.add(dedupeKey)
 
@@ -198,16 +236,22 @@ export async function GET() {
 
      `eligibleThisPeriod` keeps its name and now means the whole cheque,
      because that is what every caller was already treating it as. */
+  /* A commission is measured against the pay dates, not the fortnight of
+     work: it is on this cheque when its replacement window clears between
+     the last payday and this one. Those used to be the period's own two
+     ends and no longer are — a case clearing Dec 14 belongs to the Dec 18
+     cheque even though the fortnight it pays for closed on Dec 11. */
+  const prevPayDate = pastDates.length > 0 ? pastDates[pastDates.length - 1] : periodStart
   const cleared = allSignedCases.filter(
-    c => c.eligibleAt > periodStart && c.eligibleAt <= now
+    c => c.eligibleAt > prevPayDate && c.eligibleAt <= now
   )
   const clearingBeforePayday = allSignedCases.filter(
-    c => c.eligibleAt > now && c.eligibleAt <= periodEnd
+    c => c.eligibleAt > now && c.eligibleAt <= payDate
   )
   const eligibleThisPeriod = [...cleared, ...clearingBeforePayday]
   // Pending: clears after this paycheck, so it belongs to a future one.
   const signedPending = allSignedCases.filter(
-    c => c.eligibleAt > periodEnd
+    c => c.eligibleAt > payDate
   )
 
   const hourlyEarnings   = Math.round(totalHours * HOURLY_RATE * 100) / 100
@@ -237,19 +281,22 @@ export async function GET() {
   // --- Historical periods: check eligibility against paycheck date (not today) ---
   const histRows = histTimeRes.data || []
 
-  const previousPeriods = prevPeriods.map(({ start, end }) => {
-    const endStr = end.toISOString().slice(0, 10)
-    // Apply override: some pay dates cover non-standard periods (e.g. Jul 17 covers Jun 26–Jul 17)
-    const effectiveStart = PERIOD_START_OVERRIDES[endStr] ? new Date(PERIOD_START_OVERRIDES[endStr]) : start
-    const startStr = effectiveStart.toISOString().slice(0, 10)
+  const previousPeriods = prevPeriods.map(({ payDate: paidOn, start, end }, i) => {
+    /* `start`/`end` already carry the override and the lag — payPeriodFor
+       works both out from the pay date. `end` is exclusive, so the last
+       day shown is the day before it. */
+    const startStr = start.toISOString().slice(0, 10)
+    const endStr   = end.toISOString().slice(0, 10)
 
     const periodRows = histRows.filter(e => e.date >= startStr && e.date < endStr)
     const { sessions: periodDailySessions, totalHours: periodHours } = buildDailySessions(periodRows)
     const periodHourlyPay = Math.round(periodHours * HOURLY_RATE * 100) / 100
 
-    // Cases whose replacement window CLEARED during this paycheck period
+    /* Cases whose replacement window cleared between the previous payday
+       and this one — measured on the pay dates, as above. */
+    const paidSince = i > 0 ? prevPeriods[i - 1].payDate : start
     const eligibleInPeriod = allSignedCases.filter(
-      c => c.eligibleAt > effectiveStart && c.eligibleAt <= end
+      c => c.eligibleAt > paidSince && c.eligibleAt <= paidOn
     )
     const periodCommission = eligibleInPeriod.reduce((sum, c) => sum + c.commission, 0)
     const periodTotal = Math.round((periodHourlyPay + periodCommission) * 100) / 100
@@ -257,7 +304,7 @@ export async function GET() {
     return {
       start: startStr,
       end: endStr,
-      payDate: fmtPayDate(end),
+      payDate: fmtPayDate(paidOn),
       hours: periodHours,
       hourlyPay: periodHourlyPay,
       commissionCases: eligibleInPeriod.length,
@@ -272,7 +319,7 @@ export async function GET() {
     period: {
       start: periodStartStr,
       end: periodEndStr,
-      nextPayDate: fmtPayDate(periodEnd),
+      nextPayDate: fmtPayDate(payDate),
     },
     hours: {
       total: totalHours,
@@ -298,6 +345,12 @@ export async function GET() {
         id, name, date, commission, tier, closeNumber, fullRate, sharedWith,
         clearsOn: eligibleAt.toISOString().slice(0, 10),
       })),
+      /* Shown, not silently removed — see where these are collected. They
+         pay nothing and count toward nothing; they are here so a rep can
+         see which case left the cheque. */
+      replaced: replacedCases
+        .slice()
+        .sort((a, b) => b.date.localeCompare(a.date)),
     },
     pay: {
       hourlyRate: HOURLY_RATE,

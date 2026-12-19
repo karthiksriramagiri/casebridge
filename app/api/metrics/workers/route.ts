@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import {
-  currentPayPeriodStart, nextPaymentDate, fmtPayDate,
+  currentPayPeriod, nextPaymentDate, fmtPayDate,
   billableHoursForDay, splitOvertimeHours, grossPay,
   COMMISSION_PER_CLOSED_NEW, COMMISSION_PER_REPLACEMENT_NEW, COMMISSION_OT_CLOSE,
 } from '@/lib/pay'
@@ -14,8 +14,8 @@ const supabase = createClient(
 export async function GET() {
   // ── Pay period ─────────────────────────────────────────────────────────────
   const now = new Date()
-  const periodStart = currentPayPeriodStart(now)
-  const periodEnd   = nextPaymentDate(now)
+  /* The fortnight being paid, which now ends a week before payday. */
+  const { start: periodStart, end: periodEnd } = currentPayPeriod(now)
   const periodStartStr = periodStart.toISOString().slice(0, 10)
   const periodEndStr   = periodEnd.toISOString().slice(0, 10)
 

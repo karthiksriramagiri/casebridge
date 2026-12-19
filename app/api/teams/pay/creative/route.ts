@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as adminClient } from '@supabase/supabase-js'
 import {
-  currentPayPeriodStart, nextPaymentDate, fmtPayDate,
-  recentPayDates, PERIOD_START_OVERRIDES,
+  currentPayPeriod, nextPaymentDate, fmtPayDate,
+  recentPayDates, payPeriodFor,
 } from '@/lib/pay'
 
 const admin = adminClient(
@@ -33,18 +33,24 @@ export async function GET() {
   const slug = (profile.creative_slug as string | null)?.toUpperCase() ?? null
 
   const now = new Date()
-  const periodStart = currentPayPeriodStart(now)
-  const periodEnd = nextPaymentDate(now)
+  /* The fortnight being paid, which now ends a week before payday. */
+  const payDate = nextPaymentDate(now)
+  const { start: periodStart, end: periodEnd } = currentPayPeriod(now)
   const periodStartStr = periodStart.toISOString().slice(0, 10)
   const periodEndStr = periodEnd.toISOString().slice(0, 10)
 
   // Build previous periods (last 4)
   const allPayDates = recentPayDates(now, 4)
-  const pastDates = allPayDates.filter(d => d.getTime() < now.getTime())
-  const completedPeriods: { start: Date; end: Date }[] = []
-  for (let i = 0; i < pastDates.length - 1; i++) {
-    if (pastDates[i + 1].getTime() <= periodStart.getTime()) {
-      completedPeriods.push({ start: pastDates[i], end: pastDates[i + 1] })
+  const pastDates = allPayDates.filter(d => d.getTime() < payDate.getTime())
+  const completedPeriods: { payDate: Date; start: Date; end: Date }[] = []
+  for (let i = 0; i < pastDates.length; i++) {
+    const p = payPeriodFor(pastDates[i], i > 0 ? pastDates[i - 1] : null)
+    /* The oldest date in the window has no predecessor to measure a legacy
+       period from, so it would read as starting on its own pay date. It is
+       the edge of the list, not a fortnight anyone worked. */
+    if (p.start.getTime() >= p.end.getTime()) continue
+    if (p.end.getTime() <= periodStart.getTime()) {
+      completedPeriods.push({ payDate: pastDates[i], ...p })
     }
   }
   const prevPeriods = completedPeriods.slice(-4)
@@ -120,17 +126,17 @@ export async function GET() {
   const currentTotal = SALARY_PER_PERIOD + currentCommission
 
   // Previous periods
-  const previousPeriods = prevPeriods.map(({ start, end }) => {
-    const endStr = end.toISOString().slice(0, 10)
-    const effectiveStart = PERIOD_START_OVERRIDES[endStr] ? new Date(PERIOD_START_OVERRIDES[endStr]) : start
-    const startStr = effectiveStart.toISOString().slice(0, 10)
+  const previousPeriods = prevPeriods.map(({ payDate: paidOn, start, end }) => {
+    /* payPeriodFor already applied the override and the lag. */
+    const startStr = start.toISOString().slice(0, 10)
+    const endStr   = end.toISOString().slice(0, 10)
 
     const periodCases = allCases.filter(c => c.date >= startStr && c.date < endStr)
     const commission = periodCases.length * COMMISSION_PER_CASE
     return {
       start: startStr,
       end: endStr,
-      payDate: fmtPayDate(end),
+      payDate: fmtPayDate(paidOn),
       salary: SALARY_PER_PERIOD,
       cases: periodCases.length,
       commission,
@@ -143,7 +149,7 @@ export async function GET() {
     period: {
       start: periodStartStr,
       end: periodEndStr,
-      nextPayDate: fmtPayDate(periodEnd),
+      nextPayDate: fmtPayDate(payDate),
     },
     salary: SALARY_PER_PERIOD,
     commissionPerCase: COMMISSION_PER_CASE,
