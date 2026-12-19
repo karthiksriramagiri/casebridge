@@ -15,6 +15,10 @@ interface CaseEntry {
   /** Already through that window. False means it clears before payday. */
   cleared?: boolean
 }
+/* A case that was swapped for another. It pays nothing and counts toward
+   nothing — it is listed so a rep can see which case left their cheque
+   rather than watching the total drop with no explanation. */
+interface ReplacedEntry { id: string; name: string; date: string }
 interface Session { id: string; clock_in: string; clock_out: string | null; hours: number; pay: number }
 interface DaySession { date: string; totalHours: number; totalPay: number; sessions: Session[] }
 
@@ -34,7 +38,7 @@ interface PreviousPeriod {
 interface PayData {
   period: { start: string; end: string; nextPayDate: string }
   hours: { total: number; dailySessions: DaySession[] }
-  cases: { eligibleThisPeriod: CaseEntry[]; pending: CaseEntry[] }
+  cases: { eligibleThisPeriod: CaseEntry[]; pending: CaseEntry[]; replaced: ReplacedEntry[] }
   pay: {
     hourlyRate: number; hourlyEarnings: number; commissionSigned: number; totalEstimated: number
     /* Split so the page can say which part of the figure is banked and
@@ -520,6 +524,42 @@ export default function PayPage() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-warning/25 text-warning">⏳ Pending</span>
                         <span className="text-sm font-semibold text-warning">{fmt$(c.commission)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Replaced cases.
+
+                Listed rather than removed. A replaced case used to drop off
+                this page without a trace, so the only sign was a smaller
+                total and no way to tell which case went. It pays nothing —
+                that is what a replacement has earned since Jun 2026 — but
+                it is named. */}
+            {(cases.replaced?.length ?? 0) > 0 && (
+              <div className="bg-muted/40 rounded-xl border border-border overflow-hidden">
+                <div className="px-5 py-4 border-b border-border">
+                  <h2 className="font-semibold text-muted-foreground">Replaced</h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Swapped for another case — these pay no commission and do not count toward your tier.
+                  </p>
+                </div>
+                <div className="divide-y divide-border">
+                  {cases.replaced.map(c => (
+                    <div key={c.id} className="flex items-center justify-between px-5 py-3">
+                      <div>
+                        <p className="text-sm font-semibold text-muted-foreground line-through">{c.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Signed {c.date ? format(parseISO(c.date), 'MMM d, yyyy') : '—'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                          Replaced
+                        </span>
+                        <span className="text-sm font-semibold text-muted-foreground">{fmt$(0)}</span>
                       </div>
                     </div>
                   ))}
