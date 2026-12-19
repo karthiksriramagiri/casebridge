@@ -83,6 +83,8 @@ const ADMIN_GROUPS: Group[] = [
       { href: '/teams/admin/team-metrics', label: 'Team Metrics', icon: Trophy },
       { href: '/teams/admin/cases', label: 'Cases', icon: ClipboardList },
       { href: '/teams/admin/commissions', label: 'Commissions', icon: BadgeDollarSign },
+      { href: '/teams/admin/paychecks', label: 'Paychecks', icon: Wallet },
+      { href: '/teams/admin/replacements', label: 'Replacements', icon: Repeat },
     ],
   },
   {
