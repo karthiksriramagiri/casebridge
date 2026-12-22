@@ -54,17 +54,23 @@ export function nudgeText(rep: RepState): string {
 
 /* Quiet hours.
 
-   Nothing is posted between 12:30am and 9am Eastern. The floor genuinely
+   Nothing is posted between 12:30am and 11am Eastern. The floor genuinely
    runs past midnight — reps were dialling at 11:47pm tonight — so this is
    not an empty window, and a rep still working through it will not be
    chased. That is the intended trade: a nudge at 2am reaches somebody who
    has finished for the night far more often than somebody who is slacking,
    and the channel wakes everybody else up for nothing either way.
 
+   11am is where the calling day starts, not where the first rep clocks
+   in — TIER1_START_H in queue-rules opens the first call cycle at the
+   same hour. A rep who signs in at 9am has an hour of list and inbox work
+   in front of them, and chasing them off it to make calls the queue has
+   not released yet would be asking for the wrong thing.
+
    Computed through Intl rather than a fixed -5 offset so the boundary
    stays put across daylight saving. */
 export const QUIET_START_MIN = 0 * 60 + 30      // 12:30am ET
-export const QUIET_END_MIN   = 9 * 60           // 9:00am ET
+export const QUIET_END_MIN   = 11 * 60          // 11:00am ET
 
 export function inQuietHours(now: number = Date.now()): boolean {
   const parts = new Intl.DateTimeFormat('en-US', {

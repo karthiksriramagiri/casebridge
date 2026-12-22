@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
   /* Checked before anything is read. The GHL sweep is the expensive part
      of this route and there is nothing to do with the answer at 3am. */
   if (inQuietHours(now) && !dryRun) {
-    return NextResponse.json({ ok: true, skipped: 'quiet hours (12:30am-9am ET)' })
+    return NextResponse.json({ ok: true, skipped: 'quiet hours (12:30am-11am ET)' })
   }
 
   const { reps, ghlAvailable } = await readFloor(now)
