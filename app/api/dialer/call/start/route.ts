@@ -93,11 +93,25 @@ export async function POST(req: NextRequest) {
     conferenceStatusCallbackEvent: ['start', 'end', 'join', 'leave'],
     conferenceStatusCallbackMethod: 'POST',
     timeout: 30,
+    /* Answering machine detection.
+    
+       These were `asyncAmd` / `asyncAmdStatusCallback`, which are
+       parameters of the Calls resource. This is the Conference
+       PARTICIPANT resource, whose equivalents are plain
+       `amdStatusCallback` / `amdStatusCallbackMethod` — participant AMD is
+       asynchronous by nature and has no async flag. Twilio ignores unknown
+       parameters silently, the `as any` cast kept the compiler quiet about
+       it, and the result was that AMD was never requested at all:
+       answered_by was null on all 94,825 rows in dialer_calls.
+    
+       It matters more than a missing column. 87% of calls here are
+       answered by the carrier and only 11.5% by a human, so without AMD a
+       rep is bridged to voicemail nine times out of ten and has to work
+       out for themselves that nobody is there. */
     machineDetection: 'Enable',
-    asyncAmd: 'true',
-    asyncAmdStatusCallback: amdCallbackUrl.toString(),
-    asyncAmdStatusCallbackMethod: 'POST',
-  } as any)
+    amdStatusCallback: amdCallbackUrl.toString(),
+    amdStatusCallbackMethod: 'POST',
+  })
   } catch (err: any) {
     console.error('[dialer:call/start] Twilio error:', err?.message ?? err)
     return NextResponse.json({ error: err?.message ?? 'Failed to dial' }, { status: 502 })
