@@ -16,7 +16,7 @@ function baseUrl() {
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
-  const { phone, contactId, contactName, identity, firm, campaign, campaignId, queueId, numberPool } = body
+  const { phone, contactId, contactName, identity, firm, campaign, campaignId, queueId, numberPool, stageName } = body
 
   if (!phone || !identity) {
     return NextResponse.json({ error: 'phone and identity required' }, { status: 400 })
@@ -152,6 +152,11 @@ export async function POST(req: NextRequest) {
     campaign_id:  campaignId  ?? null,
     direction:       'outbound-api',
     call_status:     'initiated',
+    /* Carried so a call placed outside the queue still reports a stage.
+       Queue dials get theirs from the attempt row; a board dial has no
+       attempt, and without this every one of them lands in reports with a
+       blank stage. */
+    stage_name:      stageName ?? null,
     caller_id_used:  callerIdUsed,
     started_at:      now,
   }, { onConflict: 'call_sid' })

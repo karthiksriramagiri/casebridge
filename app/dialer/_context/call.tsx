@@ -12,6 +12,7 @@ export interface CallMeta {
   campaignId?: string
   queueId?:    string
   numberPool?: string
+  stageName?:  string
 }
 
 interface CallContextValue {
@@ -138,6 +139,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           campaignId:  meta?.campaignId,
           queueId:     meta?.queueId,
           numberPool:  meta?.numberPool,
+          stageName:   meta?.stageName,
         }),
       })
       if (!res.ok) {
