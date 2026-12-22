@@ -34,8 +34,8 @@ export function nudgeText(rep: RepState): string {
      to matter. When there is a recent call to name, naming it shows the
      working and makes the message arguable rather than accusatory. */
   const ghl = rep.lastGhlCallEndedAt
-    ? ` Your last GHL call ended ${Math.floor((Date.now() - rep.lastGhlCallEndedAt) / 60000)} min ago, so it doesn't look like you're on one now.`
-    : " It doesn't look like you're on a GHL call either."
+    ? ` Your last GHL call ended ${Math.floor((Date.now() - rep.lastGhlCallEndedAt) / 60000)} min ago.`
+    : ' I\'m not seeing anything in GHL either.'
 
   /* Question first, instruction second. The order matters: asking after
      telling reads as rhetorical, and a rep who was genuinely busy has

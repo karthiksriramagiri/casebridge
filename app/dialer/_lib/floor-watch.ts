@@ -37,7 +37,11 @@ import { ghlFetch } from '@/lib/ghl-pipelines'
    somebody should not be pointed at them. */
 export const MONITORED_REPS = ['pablo', 'camilo', 'ziyad', 'mauricio'] as const
 
-const RECENT_GHL_CALL_MS = 2 * 60 * 1000
+/* The GHL window matches the dialer one. Two minutes was tighter than
+   the ten a rep is judged on, which meant somebody who had made a GHL
+   call eight minutes ago was still nudged for being quiet — judged on one
+   clock and excused on a stricter one. */
+const RECENT_GHL_CALL_MS = 10 * 60 * 1000
 const IDLE_MS            = 10 * 60 * 1000
 const LOCATION_ID        = 'AGAoUCwWTwc4Bqslwt9r'
 
@@ -162,7 +166,7 @@ export async function readFloor(now = Date.now()): Promise<{ reps: RepState[]; g
       let reason = ''
       if (!isClockedIn)        reason = 'not clocked in'
       else if (onCall)         reason = 'on a dialer call'
-      else if (ghlRecent)      reason = 'finished a GHL call in the last 2 min'
+      else if (ghlRecent)      reason = 'finished a GHL call in the last 10 min'
       else if (!ghlAvailable)  reason = 'GHL unreachable — not judging'
       else if (idleMs === null) { needsNudge = true; reason = 'clocked in, no calls at all today' }
       else if (idleMs >= IDLE_MS) {

@@ -131,27 +131,29 @@ export async function POST(req: NextRequest) {
      becomes an argument between two apps. */
   if (e.bot_id || e.subtype === 'bot_message') return NextResponse.json({ ok: true })
 
-  const isMention = e.type === 'app_mention'
-  const isThreadReply = e.type === 'message' && !!e.thread_ts && e.thread_ts !== e.ts
+  /* Tagged, or nothing.
 
-  if (!isMention && !isThreadReply) return NextResponse.json({ ok: true })
+     She used to answer any reply inside a thread she was part of, which
+     read well in theory and was unusable in practice: a nudge drew eight
+     replies between two people and she answered "ignore @JP", "Thats
+     wrong", "i kno" and "Oh ok lol" in turn, as though each were
+     addressed to her. A thread about a rep is not a conversation with
+     the bot.
 
-  /* A plain thread reply is only hers if she is in that thread already.
-     Otherwise she would join every conversation in every channel she has
-     been invited to. */
-  if (isThreadReply && !isMention) {
-    const { data } = await db().from('dialer_reminders')
-      .select('id').eq('thread_ts', e.thread_ts).limit(1)
-    const { data: nudge } = await db().from('dialer_floor_nudges')
-      .select('id').eq('slack_ts', e.thread_ts).limit(1)
-    if (!data?.length && !nudge?.length) return NextResponse.json({ ok: true })
-
-    /* A reply on a nudge is the rep answering it — recorded, because
-       whether nudges get answered is how their accuracy is judged. */
-    if (nudge?.length) {
+     So she speaks only when named. The cost is that following up takes a
+     second @Emily — which is the correct trade: being summoned is cheap,
+     being interrupted is not. */
+  if (e.type !== 'app_mention') {
+    /* A plain reply on one of her nudges is still worth recording, even
+       though she stays quiet — whether reps answer is how the nudges are
+       judged for accuracy. */
+    if (e.type === 'message' && e.thread_ts && e.thread_ts !== e.ts) {
       await db().from('dialer_floor_nudges')
-        .update({ replied_at: new Date().toISOString() }).eq('slack_ts', e.thread_ts)
+        .update({ replied_at: new Date().toISOString() })
+        .eq('slack_ts', e.thread_ts)
+        .is('replied_at', null)
     }
+    return NextResponse.json({ ok: true })
   }
 
   const text = String(e.text ?? '').replace(/<@[A-Z0-9]+>/g, '').trim()
