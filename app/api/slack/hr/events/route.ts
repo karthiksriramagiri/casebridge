@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
-import Anthropic from '@anthropic-ai/sdk'
+import type Anthropic from '@anthropic-ai/sdk'
+import { anthropic } from '@/app/venu/_lib/anthropic'
 import { createClient } from '@supabase/supabase-js'
 import { TOOL_DEFS, runTool } from '@/app/dialer/_lib/emily-tools'
 import { postAsEmily } from '@/app/dialer/_lib/emily'
@@ -61,7 +62,11 @@ async function answer(text: string, ctx: { slackUserId: string; channelId: strin
     await replyInThread(ctx.channelId, ctx.threadTs, "I can't reach my brain right now — no API key configured.")
     return
   }
-  const client = new Anthropic()
+  /* The shared helper, not a bare client. The key here is org-level and
+     must name a workspace on every request or the API 400s — building a
+     client without it is the third place in this codebase that would have
+     had to learn that separately. */
+  const client = anthropic()
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: text }]
 
   try {
