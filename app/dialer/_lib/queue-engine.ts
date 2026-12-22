@@ -22,31 +22,39 @@ import { resolveTimezone } from './area-codes'
 import { getNumberPool, assignRandomCallerId } from './number-pool'
 import { getPipelines, ghlFetch } from '@/lib/ghl-pipelines'
 import {
-  CALLABLE_STAGES, isCallableStage, DEFAULT_CADENCE, MAX_LEAD_AGE_DAYS,
+  CALLABLE_STAGES, isCallableStage, MAX_LEAD_AGE_DAYS,
   slotsForDay, orderQueue, compare, dialedTooRecently, rankOf, rankLabel,
-  queueToday, isFresh, inWindow, MIN_REDIAL_GAP_MS,
+  queueToday, inWindow, MIN_REDIAL_GAP_MS,
+  tierOf, accidentBandOf, ACCIDENT_FIELD_ID, bucketOf,
 } from './queue-rules'
 
 export {
-  rankOf, rankLabel, inWindow, isFresh, orderQueue,
-  CALLABLE_STAGES, MAX_LEAD_AGE_DAYS,
+  rankOf, rankLabel, inWindow, orderQueue, tierOf, accidentBandOf, bucketOf,
+  BUCKET_LABEL, BUCKET_SHORT, CALLABLE_STAGES, MAX_LEAD_AGE_DAYS,
 } from './queue-rules'
 
 const LOCATION_ID = 'AGAoUCwWTwc4Bqslwt9r'
 
+/* The five pipelines the floor works.
+
+   Fears Law and Jacoby & Meyers Spanish were dropped on 2026-12-20: Fears
+   is archived, and J&M Spanish has had nothing arrive in over three weeks —
+   zero leads in either tier — so sweeping it is a GHL call for no rows.
+
+   LHP Spanish stays, and needs a Spanish-speaking rep: eligibleFor() will
+   not hand an `es` lead to a rep whose dialer_users.spanish is false. It is
+   the only Spanish pipeline left and today carries about a tenth of the
+   queue, so with one Spanish rep on the floor some of it will wait. */
 const PIPELINES = [
   { id: 'yMqNixSnChC5lcGQXA1g', firm: 'lhp',   lang: 'en', defaultTz: 'America/Los_Angeles' },
   { id: 'r1AsAtC7lzwO9ybtkQlA', firm: 'lhp',   lang: 'es', defaultTz: 'America/Los_Angeles' },
-  { id: 'Jj4DCdu5duYDgI87ERbx', firm: 'fears', lang: 'en', defaultTz: 'America/Chicago'     },
   { id: '0tBzhg0eGSNKL870y3yV', firm: 'jm',    lang: 'en', defaultTz: 'America/Los_Angeles' },
-  /* Bernard Law Group — Washington, so Pacific like the California firms.
-     Its pipeline carries the same stages as Larry H. Parker's apart from
-     Replacement, which the queue does not call anyway. */
   { id: 'kASvZyZcX3mI2ipnLB5v', firm: 'blg',   lang: 'en', defaultTz: 'America/Los_Angeles' },
+  { id: 'wXgkT5jCY9cOzY6QAUGG', firm: 'dkl',   lang: 'en', defaultTz: 'America/Los_Angeles' },
 ]
 
 /** How many leads a rep holds at once. */
-export const BUFFER_SIZE = 5
+export const BUFFER_SIZE = 10
 
 function db() {
   return createClient(
@@ -87,6 +95,9 @@ export interface Attempt {
    *  still exists because production writes it; drop it after deploy. */
   block:              string | null
   lead_timezone:      string
+  /** How long ago the accident was, as the client answered it in GHL.
+   *  Stored on the row so ranking stays a pure function of what we hold. */
+  accident_band:      string | null
   due_from:           string
   due_until:          string
   day_ends_at:        string
@@ -176,23 +187,67 @@ export async function syncGHLToQueue(): Promise<{
     sb.from('dialer_cadence_rules').select('stage_name, calls_per_day, enabled'),
     sb.from('dialer_lead_state').select('contact_id, suppressed, exhausted'),
     (async () => ({ data: await fetchAll(() => sb.from('dialer_attempts')
-      .select('id, contact_id, attempt_number, status, stage_name, priority, lead_created_at, due_from')
+      .select('id, contact_id, attempt_number, status, stage_name, priority, lead_created_at, due_from, accident_band')
       .eq('plan_date', today)
       .eq('is_callback', false)) }))(),
   ])
 
-  const cadence: Record<string, number> = { ...DEFAULT_CADENCE }
-  for (const r of rulesRes.data ?? []) {
-    if (r.enabled) cadence[String(r.stage_name).toLowerCase()] = r.calls_per_day
-  }
+  /* Cadence is no longer per stage. Tier 1 is eight fixed calls and tier 2
+     is one — both decided by arrival date in queue-rules — so
+     dialer_cadence_rules has nothing left to say. Read and ignored rather
+     than removed, so an old row cannot quietly change the schedule. */
+  void rulesRes
 
   const skip = new Set<string>()
   for (const row of stateRes.data ?? []) {
     if (row.suppressed || row.exhausted) skip.add(row.contact_id)
   }
 
-  const existing = new Map<string, { id: string; status: string; stage_name: string; priority: number; lead_created_at: string | null; due_from: string | null }>()
+  const existing = new Map<string, { id: string; status: string; stage_name: string; priority: number; lead_created_at: string | null; due_from: string | null; accident_band: string | null }>()
   for (const a of existingRes.data ?? []) existing.set(`${a.contact_id}:${a.attempt_number}`, a as any)
+
+  /* How long ago the accident was, per contact.
+
+     It lives on the CONTACT, and /opportunities/search does not return
+     contact custom fields — its `contact` object carries name, email,
+     phone, tags and nothing else. The first build read it from there and
+     got undefined every time, so every lead in the plan defaulted to the
+     30-day band and the 12-month rung stood empty.
+
+     So it is fetched, but only once per contact and only for leads that
+     survive the tier filter — a few hundred, not the six thousand in these
+     pipelines. Anything a previous sweep already resolved is reused from
+     the rows it wrote, so the ten-minute sweep makes almost no calls after
+     the first one of the day. */
+  const bandByContact = new Map<string, string>()
+  for (const a of existingRes.data ?? []) {
+    const row = a as any
+    if (row.accident_band && !bandByContact.has(row.contact_id)) {
+      bandByContact.set(row.contact_id, row.accident_band)
+    }
+  }
+
+  async function resolveBand(contactId: string): Promise<string> {
+    const hit = bandByContact.get(contactId)
+    if (hit) return hit
+    try {
+      const res = await ghlFetch(`https://services.leadconnectorhq.com/contacts/${contactId}`, { headers })
+      if (res.ok) {
+        const c = (await res.json())?.contact ?? {}
+        const f = (c.customFields ?? []).find((x: any) => x.id === ACCIDENT_FIELD_ID)
+        const band = accidentBandOf(f?.value ?? f?.fieldValue ?? null)
+        bandByContact.set(contactId, band)
+        return band
+      }
+    } catch (err) {
+      console.error('[queue:band]', contactId, err)
+    }
+    /* Unreachable contact falls to the default rather than blocking the
+       lead — a lead in the wrong half of tier 2 still gets called. */
+    const fallback = accidentBandOf(null)
+    bandByContact.set(contactId, fallback)
+    return fallback
+  }
 
   // ── Which (pipeline, stage) pairs to sweep ───────────────────────────────
   const schemas = await Promise.all(PIPELINES.map(async pipeline => {
@@ -205,17 +260,13 @@ export async function syncGHLToQueue(): Promise<{
     return pl ? { pipeline, stages: pl.stages ?? [] } : null
   }))
 
-  type StageJob = { pipeline: typeof PIPELINES[0]; stage: { id: string; name: string }; callsPerDay: number }
+  type StageJob = { pipeline: typeof PIPELINES[0]; stage: { id: string; name: string } }
   const jobs: StageJob[] = []
   for (const schema of schemas) {
     if (!schema) continue
     for (const stage of schema.stages) {
       if (!isCallableStage(stage.name)) continue
-      jobs.push({
-        pipeline:    schema.pipeline,
-        stage,
-        callsPerDay: cadence[String(stage.name).toLowerCase()] ?? 2,
-      })
+      jobs.push({ pipeline: schema.pipeline, stage })
     }
   }
 
@@ -230,6 +281,7 @@ export async function syncGHLToQueue(): Promise<{
   const toInsert:     Record<string, any>[] = []
   const toUpdate: {
     id: string; stage_name: string; stage_id: string; priority: number
+    accident_band: string | null
     lead_created_at: string | null
     slot: { dueFrom: Date; dueUntil: Date; dayEndsAt: Date } | null
     attempts_total: number
@@ -237,7 +289,7 @@ export async function syncGHLToQueue(): Promise<{
   const toReactivate: { id: string; fields: Record<string, any> }[] = []
   let skipped = 0
 
-  await Promise.all(jobs.map(async ({ pipeline, stage, callsPerDay }) => {
+  await Promise.all(jobs.map(async ({ pipeline, stage }) => {
     let cursor: string | null = null, cursorId: string | null = null
 
     while (true) {
@@ -278,32 +330,31 @@ export async function syncGHLToQueue(): Promise<{
         /* A lead untouched in its stage for three weeks is not worth a dial
            against one from this morning. A fresh lead is never stale, so the
            check cannot strand a lead that only just arrived. */
-        const ageDays = stageChangedAt ? (Date.now() - Date.parse(stageChangedAt)) / 86_400_000 : null
-        if (ageDays !== null && ageDays > MAX_LEAD_AGE_DAYS && !isFresh(leadCreatedAt)) { skipped++; continue }
+        /* One age test now, and it is the lead's own arrival rather than
+           how long it has sat in a stage. tierOf returns null for anything
+           outside 0–72h and 4–21 days, which is the whole eligibility rule
+           — including the 21-day wall. */
+        if (tierOf(leadCreatedAt) === null) { skipped++; continue }
 
         seen.add(opp.contactId)
 
         const timezone = resolveTimezone(contact.timezone ?? opp.timezone, phone, pipeline.defaultTz)
 
-        /* An appointment is a booked event, called once at its time — never
-           on the fresh cadence, which would otherwise put one lead in seven
-           consecutive slots at the top of the floor's list. */
-        const freshAnchor = String(stage.name).toLowerCase() === 'appointment scheduled'
-          ? null
-          : (leadCreatedAt ? new Date(leadCreatedAt) : null)
+        /* How long ago the accident was, as the client answered it. Read
+           off the contact the sweep already fetched, so no extra call. */
+        const accidentBand = await resolveBand(opp.contactId)
 
         const slots = slotsForDay({
           planDate:      today,
           timezone,
-          callsPerDay,
-          leadCreatedAt: freshAnchor,
-          stageName:     stage.name,
+          leadCreatedAt: leadCreatedAt ? new Date(leadCreatedAt) : null,
         })
         if (slots.length === 0) { skipped++; continue }
 
         const priority = rankOf({
           stage_name: stage.name, is_callback: false,
-          lead_created_at: leadCreatedAt, due_from: null, due_until: null,
+          lead_created_at: leadCreatedAt, accident_band: accidentBand,
+          due_from: null, due_until: null,
         })
 
         for (let i = 0; i < slots.length; i++) {
@@ -315,6 +366,7 @@ export async function syncGHLToQueue(): Promise<{
             if (prev.status === 'cancelled') {
               toReactivate.push({ id: prev.id, fields: {
                 status: 'pending', stage_name: stage.name, stage_id: stage.id, priority,
+                accident_band: accidentBand,
                 lead_timezone: timezone,
                 due_from: slot.dueFrom.toISOString(),
                 due_until: slot.dueUntil.toISOString(),
@@ -355,6 +407,7 @@ export async function syncGHLToQueue(): Promise<{
               if (prev.stage_name !== stage.name || prev.priority !== priority || freshMoved || reslot) {
                 toUpdate.push({
                   id: prev.id, stage_name: stage.name, stage_id: stage.id, priority,
+                  accident_band: accidentBand,
                   lead_created_at: newCols ? leadCreatedAt : null,
                   slot: reslot ? slot : null,
                   attempts_total: slots.length,
@@ -390,6 +443,7 @@ export async function syncGHLToQueue(): Promise<{
             day_ends_at:        slot.dayEndsAt.toISOString(),
             priority,
             lang:               pipeline.lang,
+            accident_band:      accidentBand,
             stage_changed_at:   stageChangedAt,
             /* Carryover is not a privilege. Each morning the day is planned
                fresh at whatever stage the lead is in now — being left over
@@ -443,7 +497,8 @@ export async function syncGHLToQueue(): Promise<{
   const groups = new Map<string, { payload: Record<string, any>; ids: string[] }>()
   for (const u of toUpdate) {
     const payload: Record<string, any> = {
-      stage_name: u.stage_name, stage_id: u.stage_id, priority: u.priority, updated_at: now,
+      stage_name: u.stage_name, stage_id: u.stage_id, priority: u.priority,
+      accident_band: u.accident_band, updated_at: now,
     }
     if (u.lead_created_at) payload.lead_created_at = u.lead_created_at
     if (u.slot) {
@@ -559,7 +614,8 @@ export async function syncCallbacksIntoQueue(): Promise<number> {
          reach at 4pm is still the top of the list at 5. */
       due_until:    dayEnd.toISOString(),
       day_ends_at:  dayEnd.toISOString(),
-      priority:     rankOf({ stage_name: null, is_callback: true, lead_created_at: null, due_from: null, due_until: null }),
+      priority:     rankOf({ stage_name: null, is_callback: true, lead_created_at: null,
+                             accident_band: null, due_from: null, due_until: null }),
       status:       'pending',
       is_callback:  true,
       callback_at:  at.toISOString(),
@@ -761,15 +817,72 @@ function eligibleFor(opts: {
 const HOLDS_LEADS   = new Set(['READY', 'ON_CALL', 'WRAPUP'])
 const RECEIVES_LEADS = new Set(['READY'])
 
+/* A status is only worth believing while the browser is still saying it.
+
+   dialer_rep_status is written when a rep changes status and refreshed
+   every thirty seconds by /api/dialer/heartbeat. A closed tab sends
+   neither, so the row keeps whatever it last said: three reps sat at READY
+   for thirteen hours overnight and were dealt ten leads each this morning,
+   locked away from everyone actually working — a buffered contact is
+   excluded from every other rep's fill.
+
+   So presence is the heartbeat, not the word. Two minutes, the same window
+   /api/dialer/live-floor already uses to grey a rep out, so the floor page
+   and the queue cannot disagree about who is here. */
+const PRESENCE_STALE_MS = 2 * 60 * 1000
+
+/* Who is on the clock right now.
+
+   Dialer presence and the timeclock are two different facts, and leads
+   follow the timeclock. A rep can have the dialer open without being on
+   shift — a tab left up over lunch, or overnight — and a rep on shift is
+   being paid to call, so the queue should be loading them up.
+
+   Clocked in means an open time_entry for today: a row with a clock_in and
+   no clock_out. `timeclock_enabled` is respected — a rep who does not use
+   the timeclock at all cannot be gated on it, or they would never be dealt
+   a lead again.
+
+   Joined on name because that is the only key the two tables share:
+   dialer_users has twilio_identity and email, profiles has neither. Both
+   sides are lowercased, the same way ghl_leads.closer is matched. */
+async function clockedInReps(sb: any, today: string): Promise<{
+  names: Set<string>
+  exempt: Set<string>
+}> {
+  const [{ data: profiles }, { data: openEntries }] = await Promise.all([
+    sb.from('profiles').select('id, name, timeclock_enabled').eq('role', 'rep'),
+    sb.from('time_entries').select('profile_id').eq('date', today).is('clock_out', null),
+  ])
+  const open = new Set((openEntries ?? []).map((r: any) => r.profile_id))
+  const names  = new Set<string>()
+  const exempt = new Set<string>()
+  for (const p of profiles ?? []) {
+    const key = String(p.name ?? '').trim().toLowerCase()
+    if (!key) continue
+    if (p.timeclock_enabled === false) exempt.add(key)
+    else if (open.has(p.id)) names.add(key)
+  }
+  return { names, exempt }
+}
+
+function isPresent(status: string | null | undefined, updatedAt: string | null | undefined): boolean {
+  if (!status || status === 'OFFLINE') return false
+  if (!updatedAt) return false
+  const t = Date.parse(updatedAt)
+  return Number.isFinite(t) && Date.now() - t <= PRESENCE_STALE_MS
+}
+
 async function repInfo(sb: any, rep: string): Promise<{ ok: boolean; spanish: boolean; status: string }> {
   const [{ data: user }, { data: st }] = await Promise.all([
     sb.from('dialer_users').select('role, active, spanish').eq('twilio_identity', rep).maybeSingle(),
-    sb.from('dialer_rep_status').select('status').eq('rep_identity', rep).maybeSingle(),
+    sb.from('dialer_rep_status').select('status, updated_at').eq('rep_identity', rep).maybeSingle(),
   ])
   return {
     ok:      !!user && user.role === 'REP' && user.active === true,
     spanish: user?.spanish === true,
-    status:  st?.status ?? 'OFFLINE',
+    /* A stale heartbeat is an absent rep, whatever the row says. */
+    status:  isPresent(st?.status, st?.updated_at) ? (st?.status ?? 'OFFLINE') : 'OFFLINE',
   }
 }
 
@@ -851,14 +964,15 @@ export async function fillAllReadyReps(count = BUFFER_SIZE): Promise<Record<stri
   const now   = new Date()
 
   const [{ data: statuses }, { data: users }] = await Promise.all([
-    sb.from('dialer_rep_status').select('rep_identity, status'),
+    sb.from('dialer_rep_status').select('rep_identity, status, updated_at'),
     sb.from('dialer_users').select('twilio_identity, role, active, spanish'),
   ])
 
   const reps = new Map<string, { spanish: boolean; status: string }>()
   for (const u of users ?? []) {
     if (u.role !== 'REP' || !u.active) continue
-    const status = (statuses ?? []).find(s => s.rep_identity === u.twilio_identity)?.status ?? 'OFFLINE'
+    const row = (statuses ?? []).find(s => s.rep_identity === u.twilio_identity)
+    const status = isPresent(row?.status, row?.updated_at) ? (row?.status ?? 'OFFLINE') : 'OFFLINE'
     reps.set(u.twilio_identity, { spanish: u.spanish === true, status })
   }
 
@@ -870,9 +984,18 @@ export async function fillAllReadyReps(count = BUFFER_SIZE): Promise<Record<stri
      means the floor recovers whatever happened. */
   const buffered = await fetchAll<{ id: string; buffered_for: string | null }>(() =>
     sb.from('dialer_attempts').select('id, buffered_for').eq('plan_date', today).eq('status', 'buffered'))
-  const orphaned = buffered
-    .filter(a => !a.buffered_for || !HOLDS_LEADS.has(reps.get(a.buffered_for)?.status ?? 'OFFLINE'))
-    .map(a => a.id)
+  const clockedEarly = await clockedInReps(sb, today)
+  const stillWorking = (rep: string | null) => {
+    if (!rep) return false
+    if (!HOLDS_LEADS.has(reps.get(rep)?.status ?? 'OFFLINE')) return false
+    const key = rep.trim().toLowerCase()
+    return clockedEarly.names.has(key) || clockedEarly.exempt.has(key)
+  }
+  /* Clocking out hands the leads back too. Otherwise a rep who ends their
+     shift with ten buffered keeps them locked away from the floor for the
+     rest of the day — a buffered contact is excluded from every other
+     rep's fill. */
+  const orphaned = buffered.filter(a => !stillWorking(a.buffered_for)).map(a => a.id)
   for (let i = 0; i < orphaned.length; i += 500) {
     await sb.from('dialer_attempts')
       .update({ status: 'pending', buffered_for: null, buffered_at: null, updated_at: now.toISOString() })
@@ -880,7 +1003,23 @@ export async function fillAllReadyReps(count = BUFFER_SIZE): Promise<Record<stri
   }
   if (orphaned.length) console.warn('[queue:fill-all] reclaimed %d orphaned lead(s)', orphaned.length)
 
-  const receiving = [...reps.entries()].filter(([, r]) => RECEIVES_LEADS.has(r.status))
+  /* Sorted, so the blocks are stable. With round-robin the order reps were
+     read in did not matter; dealing in blocks it decides who gets the top
+     of the queue, and a Map's insertion order would quietly reshuffle that
+     on every fill. Alphabetical is arbitrary but it is the same arbitrary
+     every time, which is what makes the page readable from one minute to
+     the next. */
+  /* On shift, as well as at the desk. A rep who is not clocked in is not
+     dealt leads however green the dialer says they are. */
+  const clocked = await clockedInReps(sb, today)
+  const onShift = (rep: string) => {
+    const key = rep.trim().toLowerCase()
+    return clocked.names.has(key) || clocked.exempt.has(key)
+  }
+
+  const receiving = [...reps.entries()]
+    .filter(([rep, r]) => RECEIVES_LEADS.has(r.status) && onShift(rep))
+    .sort(([a], [b]) => a.localeCompare(b))
   if (!receiving.length) return {}
 
   const assigned = await fetchAll<{ buffered_for: string | null; leased_by: string | null; status: string }>(() =>
@@ -903,27 +1042,39 @@ export async function fillAllReadyReps(count = BUFFER_SIZE): Promise<Record<stri
     candidatePool(sb, today), getStateFilter(), getFirmFilter(),
   ])
 
-  /* Round-robin, so a short pool is shared rather than given entirely to
-     whoever is asked for first. `claimed` is global: one contact must not go
-     to two reps any more than twice to one. */
+  /* Consecutive blocks, one rep at a time.
+
+     This dealt round-robin — a lead to each rep in turn, then round again —
+     which spread every rep's ten across the whole page: mauricio at row 7,
+     camilo at 9, pablo at 12, mauricio again at 13. Fair, and unreadable.
+     Nobody could look at the queue and see what any one person was holding,
+     and a rep working down their own list was working down a list that
+     existed nowhere on screen.
+
+     So a rep is filled to their count before the next rep is started. The
+     first online rep takes rows 1–10, the second 11–20, and the queue reads
+     as blocks that match what each person actually has.
+
+     Only reps who can RECEIVE leads are dealt to — `needs` is built from
+     RECEIVES_LEADS, which is READY alone. A rep who is OFFLINE, ON_CALL or
+     in WRAPUP is not in this list and takes no block, so an absent rep
+     cannot reserve ten leads nobody is calling.
+
+     `claimed` is still global: one contact must not go to two reps. */
   const claimed = new Set<string>()
   const plan: { id: string; rep: string }[] = []
-  let placed = true
-  while (placed) {
-    placed = false
-    for (const n of needs) {
-      if (n.needed <= 0) continue
+  for (const n of needs) {
+    while (n.needed > 0) {
       const eligible = eligibleFor({
         rep: n.rep, repSpeaksSpanish: n.spanish, pool: rows, lastDialed,
         activeContacts, stateFilter, firmFilter, now: now.getTime(),
       })
       const pick = eligible.find(a => !claimed.has(a.contact_id))
-      if (!pick) continue
+      if (!pick) break
       claimed.add(pick.contact_id)
       activeContacts.add(pick.contact_id)
       plan.push({ id: pick.id, rep: n.rep })
       n.needed--
-      placed = true
     }
   }
   if (!plan.length) return {}
@@ -969,13 +1120,16 @@ export async function preemptForDueCallbacks(): Promise<number> {
     fetchAll<Attempt>(() => sb.from('dialer_attempts').select('*').eq('plan_date', today).eq('status', 'pending')),
     fetchAll<Attempt>(() => sb.from('dialer_attempts').select('*').eq('plan_date', today).eq('status', 'buffered')),
     sb.from('dialer_users').select('twilio_identity, role, active'),
-    sb.from('dialer_rep_status').select('rep_identity, status'),
+    sb.from('dialer_rep_status').select('rep_identity, status, updated_at'),
   ])
 
   const canHold = new Set((users ?? [])
     .filter(u => u.role === 'REP' && u.active)
     .map(u => u.twilio_identity)
-    .filter(id => HOLDS_LEADS.has((statuses ?? []).find(s => s.rep_identity === id)?.status ?? 'OFFLINE')))
+    .filter(id => {
+      const row = (statuses ?? []).find(s => s.rep_identity === id)
+      return isPresent(row?.status, row?.updated_at) && HOLDS_LEADS.has(row!.status)
+    }))
   if (!canHold.size) return 0
 
   const live = pending.filter(a => {

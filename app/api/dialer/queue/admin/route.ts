@@ -96,7 +96,37 @@ export async function GET(req: NextRequest) {
   const WAITING = new Set(['pending', 'buffered', 'leased'])
   const waiting = data.filter((r: any) => WAITING.has(r.status))
   const settled = data.filter((r: any) => !WAITING.has(r.status))
-  data = [...(await sortQueueCanonical(waiting as any)) as any[], ...settled]
+  const ordered = (await sortQueueCanonical(waiting as any)) as any[]
+
+  /* Each rep's leads together, in one block.
+
+     The canonical order is the order leads are DEALT in, and that is not
+     the order they end up ASSIGNED in. A rep is skipped for any row they
+     cannot take — a lead already held by somebody else, a second attempt
+     for a contact whose first is still open, a Spanish lead and an English
+     rep — so the rows one rep ends up with are scattered through the list
+     with other reps' leads, and unassignable rows, in between. The page
+     showed mauricio at 7, camilo at 11, pablo at 14, which is accurate and
+     unreadable: nobody could see what any one person was holding.
+
+     So the held rows are lifted to the top and grouped, rep by rep, each
+     rep's block still in queue order. The unassigned pool keeps the
+     canonical order underneath, because that is still the order the next
+     fill will hand them out in. */
+  const heldRows = ordered.filter((r: any) => r.buffered_for || r.leased_by)
+  const poolRows = ordered.filter((r: any) => !r.buffered_for && !r.leased_by)
+
+  const byRep = new Map<string, any[]>()
+  for (const r of heldRows) {
+    const who = r.leased_by ?? r.buffered_for
+    const g = byRep.get(who)
+    if (g) g.push(r)
+    else byRep.set(who, [r])
+  }
+  const blocks = [...byRep.keys()].sort((a, b) => a.localeCompare(b))
+    .flatMap(rep => byRep.get(rep)!)
+
+  data = [...blocks, ...poolRows, ...settled]
 
   // ── Summary stats via count queries (no row-limit cap) ───────────────────
   const now = new Date()
@@ -106,7 +136,7 @@ export async function GET(req: NextRequest) {
   const [
     totalRes, completedRes, bufferedRes, leasedRes,
     callbacksRes, dueNowRes,
-    lhpRes, fearsRes, jmRes,
+    lhpRes, otherFirmsRes, jmRes,
   ] = await Promise.all([
     baseQ(),
     baseQ().eq('status', 'completed'),
@@ -115,7 +145,9 @@ export async function GET(req: NextRequest) {
     baseQ().eq('is_callback', true).not('status', 'in', '(completed,cancelled)'),
     baseQ().eq('status', 'pending').lte('due_from', now.toISOString()).gt('day_ends_at', now.toISOString()),
     activeFilter(baseQ().eq('firm', 'lhp')),
-    activeFilter(baseQ().eq('firm', 'fears')),
+    /* Fears is no longer swept; the slot is Bernard Law + DK Law, the two
+       firms added in its place. The header label moves with it. */
+    activeFilter(baseQ().in('firm', ['blg', 'dkl'])),
     activeFilter(baseQ().eq('firm', 'jm')),
   ])
 
@@ -132,7 +164,7 @@ export async function GET(req: NextRequest) {
     leased:        leasedRes.count ?? 0,
     byFirm: {
       lhp:   lhpRes.count ?? 0,
-      fears: fearsRes.count ?? 0,
+      fears: otherFirmsRes.count ?? 0,   // now Bernard Law + DK Law
       jm:    jmRes.count ?? 0,
     },
   }

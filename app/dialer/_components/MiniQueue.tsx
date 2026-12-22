@@ -37,9 +37,12 @@ function ordinal(n: number) {
 /* Why this lead, and not another one.
 
    It used to read the stage and a block name, which told a rep what the
-   database called the row rather than why it was in front of them. The tier
-   is the answer to that question — "New lead" and "Appointment now" are
-   worth saying out loud, and they are exactly the ones the stage name hid. */
+   database called the row rather than why it was in front of them. The
+   bucket is the answer to that question: a rep should be able to read
+   whether this is a first-72-hours lead, an accident inside 30 days, or one
+   inside 12 months, without working it back from a date. The stage is a
+   filter now — every lead in the queue is one of four — so it is said
+   second, and only when it adds something. */
 function reasonLine(lead: any): string {
   if (lead.isCallback && lead.callbackAt) {
     return `Callback · promised ${fmtTime(lead.callbackAt, lead.timezone)}`
@@ -48,6 +51,9 @@ function reasonLine(lead: any): string {
     stage_name:      lead.stageName ?? lead.stage_name ?? null,
     is_callback:     lead.is_callback ?? false,
     lead_created_at: lead.lead_created_at ?? null,
+    /* Without this every tier-2 lead reads as the 30-day band, because an
+       absent value is deliberately defaulted to the fresher one. */
+    accident_band:   lead.accident_band ?? null,
     due_from:        lead.due_from ?? null,
     due_until:       lead.due_until ?? null,
   })
@@ -59,12 +65,13 @@ function reasonLine(lead: any): string {
   return [tier, stage, attempt].filter(Boolean).join(' · ')
 }
 
-function LeadRow({ lead, position, repIdentity, selected, onClick }: {
+function LeadRow({ lead, position, repIdentity, selected, onClick, onRemove }: {
   lead: any
   position: number   // 1-based position in the rep's queue
   repIdentity: string
   selected?: boolean
   onClick?: () => void
+  onRemove?: () => void
 }) {
   const isNext = position === 1
   return (
@@ -104,7 +111,23 @@ function LeadRow({ lead, position, repIdentity, selected, onClick }: {
             </p>
           )}
         </div>
-        <span className="shrink-0 text-[10px] font-medium text-muted-foreground mt-0.5">{FIRM_LABEL[lead.firm] ?? lead.firm}</span>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <span className="text-[10px] font-medium text-muted-foreground">{FIRM_LABEL[lead.firm] ?? lead.firm}</span>
+          {/* Off the list, and off today. Deliberately not a disposition:
+              this lead was never called, so it must not land in the Today
+              count as though it had been. */}
+          {onRemove && (
+            <button
+              onClick={e => { e.stopPropagation(); onRemove() }}
+              title="Remove from today's calling"
+              aria-label={`Remove ${lead.name}`}
+              className="flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground/60
+                         hover:bg-destructive/10 hover:text-destructive transition-colors"
+            >
+              <span aria-hidden className="text-sm leading-none">×</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -114,6 +137,32 @@ export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey,
   const [leads,   setLeads]   = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const dbRef = useRef<ReturnType<typeof createClient> | null>(null)
+
+  /* Drop a lead and pull the next one up behind it.
+
+     The row goes immediately — a rep who has decided not to call somebody
+     should not watch them sit there while a request completes — and the
+     server refills the buffer in the same call, so fetchQueue afterwards
+     finds five again rather than four. */
+  const removeLead = useCallback(async (lead: any) => {
+    const reason = window.prompt(
+      `Remove ${lead.name} from today's calling?\n\nThey will not be dialled again today.\n\nReason (optional):`,
+    )
+    if (reason === null) return
+    setLeads(ls => ls.filter(l => l.queueId !== lead.queueId))
+    try {
+      await fetch('/api/dialer/queue/remove-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ queueId: lead.queueId, rep: repIdentity, reason }),
+      })
+    } catch { /* the refetch below puts it back if the write never landed */ }
+    fetchQueueRef.current?.()
+  }, [repIdentity])
+
+  /* fetchQueue is defined below and removeLead is passed down above it, so
+     the call goes through a ref rather than reordering the component. */
+  const fetchQueueRef = useRef<(() => void) | null>(null)
 
   const fetchQueue = useCallback(async () => {
     if (!repIdentity) return
@@ -145,6 +194,8 @@ export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey,
       setLoading(false)
     }
   }, [repIdentity])
+
+  useEffect(() => { fetchQueueRef.current = fetchQueue }, [fetchQueue])
 
   // Initial load + Supabase Realtime subscription
   useEffect(() => {
@@ -232,6 +283,7 @@ export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey,
               repIdentity={repIdentity}
               selected={lead.queueId === selectedId}
               onClick={() => onSelect?.(lead as QueueLead)}
+              onRemove={() => removeLead(lead)}
             />
           ))
         )}

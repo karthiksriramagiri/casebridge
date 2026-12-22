@@ -3,32 +3,42 @@
 
    Every decision about priority and scheduling lives in this file and nothing
    in it touches the database or the network. The engine reads these rules; it
-   does not have opinions of its own. That separation is the point — the old
-   engine carried its ladder in three places (a stage map, a rank function and
-   two different sort comparators) and they had drifted apart, so the order on
-   the admin screen was not the order leads went out in.
+   does not have opinions of its own.
+
+   ─── The rebuild, 2026-12-20 ───────────────────────────────────────────────
+
+   The queue used to rank by pipeline stage: a ladder of MIA over Contract
+   Sent over Chase and so on, with a "fresh" tier on top. It now ranks by two
+   facts about the lead itself — how long ago it arrived, and how long ago the
+   accident happened — and stage is reduced to a filter.
+
+   Two tiers, and nothing else:
+
+     TIER 1   arrived in the last 72 hours. Called eight times a day on a
+              two-hour beat, first call 11am Eastern and the window closing
+              at midnight Pacific, because speed to lead is the whole game.
+
+     TIER 2   arrived 4 to 21 days ago. Worked as a list, most valuable
+              first: accidents inside 30 days before accidents inside 12
+              months, and within each, the lead that arrived most recently.
+
+   Anything older than 21 days is not called at all. That is the single
+   biggest lever in here — it holds back about four fifths of the callable
+   pipeline — and it is deliberate.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 // ─── What we call ────────────────────────────────────────────────────────────
 
-/* Every stage the queue will dial. Anything not named here is invisible to
-   the floor — not ranked low, not present.
+/* The only four stages the floor dials.
 
-   Not Qualified and Signed/Sent are deliberately absent: one has been ruled
-   out, the other is done. Pending Send and Replacement are absent too; they
-   are states the back office moves through, not conversations to have.
-
-   New Lead is absent as well. It was callable until now — fresh for its
-   first 48 hours and then on a rung of its own — and that is the one thing
-   the floor must not do: a lead nobody has dispositioned yet belongs to
-   whatever is working it first, not to the dialer. */
+   Appointment Scheduled and MIA were callable before and are not now. An
+   appointment is a booked event somebody else owns, and MIA belongs to the
+   reconnection board; neither is a lead to work down a list. */
 export const CALLABLE_STAGES = [
-  'appointment scheduled',
-  'mia',
-  'contract sent',
-  'chase',
-  'follow up required',
   'no response',
+  'follow up required',
+  'chase',
+  'contract sent',
 ] as const
 
 export type CallableStage = typeof CALLABLE_STAGES[number]
@@ -46,12 +56,11 @@ export function isCallableStage(stageName: string | null | undefined): boolean {
    one a lead can move INTO: an attempt is planned against the stage a lead
    was in when the sweep ran, and the row keeps that name afterwards. A lead
    swept from Chase at nine and signed at ten still holds a pending Chase
-   attempt, so the floor would ring someone whose paperwork is already out.
-
-   Named rather than derived from CALLABLE_STAGES because the two answer
-   different questions: that list is what we go looking for, this is what we
-   refuse to dial even when we are already holding it. */
-export const NEVER_CALL_STAGES = ['new lead', 'pending send', 'signed/sent', 'not qualified', 'replacement'] as const
+   attempt, so the floor would ring someone whose paperwork is already out. */
+export const NEVER_CALL_STAGES = [
+  'new lead', 'appointment scheduled', 'mia', 'pending send',
+  'signed/sent', 'not qualified', 'replacement',
+] as const
 
 const NEVER_CALL = new Set<string>(NEVER_CALL_STAGES)
 
@@ -59,87 +68,154 @@ export function isNeverCallStage(stageName: string | null | undefined): boolean 
   return NEVER_CALL.has(String(stageName ?? '').trim().toLowerCase())
 }
 
-// ─── The ladder ──────────────────────────────────────────────────────────────
+// ─── How old a lead may be ───────────────────────────────────────────────────
 
-/* The order the floor works, highest first.
+/** Tier 1: arrived within this many hours. Called on the two-hour beat. */
+export const TIER1_WINDOW_HOURS = 72
 
-     callback            a named rep promised a named person a time
-     fresh               anything that arrived in the last 48 hours
-     appointment (live)  a booked slot, during the slot
-     mia                 a signed case that has gone dark
-     contract sent       paperwork out, not back
-     chase               qualified, working toward signature
-     follow up required  — and an appointment whose slot was missed
-     no response         never picked up
+/* Tier 2 opens here and closes at the cutoff.
 
-   Gaps of 100 so a tier can be inserted later without renumbering. */
-export const RANK = {
-  CALLBACK:         1000,
-  FRESH:             900,
-  APPOINTMENT_LIVE:  800,
-  MIA:               700,
-  CONTRACT_SENT:     600,
-  CHASE:             500,
-  FOLLOW_UP:         300,
-  NO_RESPONSE:       200,
-} as const
+   There is a gap between the end of tier 1 (72 hours, day 3) and the start
+   of tier 2 (day 4): a lead in its fourth day is in neither tier and is not
+   called that day. That is what was asked for. Setting this to 3 closes the
+   gap, and is the one line to change if the silent day turns out to matter. */
+export const TIER2_START_DAYS = 4
 
-const STAGE_RANK: Record<string, number> = {
-  'appointment scheduled': RANK.APPOINTMENT_LIVE,
-  'mia':                   RANK.MIA,
-  'contract sent':         RANK.CONTRACT_SENT,
-  'chase':                 RANK.CHASE,
-  'follow up required':    RANK.FOLLOW_UP,
-  'no response':           RANK.NO_RESPONSE,
+/** Nothing older than this is called, in any tier. */
+export const MAX_LEAD_AGE_DAYS = 21
+
+export type Tier = 1 | 2 | null
+
+/** Which tier a lead falls in, by arrival alone. Null means do not call. */
+export function tierOf(leadCreatedAt: string | Date | null | undefined, now = Date.now()): Tier {
+  if (!leadCreatedAt) return null
+  const t = leadCreatedAt instanceof Date ? leadCreatedAt.getTime() : Date.parse(leadCreatedAt)
+  if (!Number.isFinite(t)) return null
+  const hours = (now - t) / 3_600_000
+  if (hours < 0) return 1                       // clock skew: treat as brand new
+  if (hours <= TIER1_WINDOW_HOURS) return 1
+  const days = hours / 24
+  if (days >= TIER2_START_DAYS && days <= MAX_LEAD_AGE_DAYS) return 2
+  return null
 }
 
-/* A missed appointment is a follow-up.
+// ─── How long ago the accident was ───────────────────────────────────────────
 
-   Ranked at the top unconditionally, every appointment in the pipeline sat
-   above every contract sent all day — including ones whose slot had passed
-   hours earlier. The qualifier is the whole point: an appointment outranks
-   everything DURING ITS SLOT. Once the slot is gone it was missed, and a
-   missed appointment is chased like a follow-up rather than shouting from
-   the top of the page for the rest of the day. */
-export const APPOINTMENT_MISSED_RANK = RANK.FOLLOW_UP
+/* The GHL field "When did this accident happen?" (YKk0RFckpkrdvYTVVNkg).
 
-/* How long a lead counts as fresh.
+   A RADIO, not a date, so the band is what the client said rather than
+   something we can compute. Two things make reading it awkward:
 
-   Speed to lead is the whole game, so for two days a new lead outranks every
-   case we already have and is called every two hours — six times across a
-   full calling day. After that it is worked on its stage's own merits. */
-export const FRESH_WINDOW_HOURS = 48
-export const FRESH_GAP_MINUTES  = 120
+   The stored values do not match the field's own options. GHL defines the
+   picklist in Spanish — "En los últimos 30 días" and so on — while the form
+   writes English: "In The Past 30 days", "Within The Past 12 Months". Of a
+   thousand leads sampled, exactly one carried the Spanish spelling. So this
+   matches on the digits, not on the sentence, and tolerates either language
+   and any casing.
 
-/* Being new is not enough on its own — the lead also has to be unworked.
+   Nothing is ever stored as "more than a year". Zero leads out of a thousand,
+   and zero across every lead currently in either tier — so there is no third
+   band to exclude, and a lead that somehow carries one is treated as 12
+   months rather than silently dropped. */
+export type AccidentBand = 'past_30_days' | 'past_12_months'
 
-   Freshness answers "nobody has got hold of this person yet", and the only
-   two stages that still mean that are the one a lead lands in and the one it
-   falls to when it does not pick up. The moment a rep has actually spoken to
-   someone and moved them to Chase, Follow Up, Contract Sent, an appointment
-   or MIA, the lead has been worked: it is a case now, and it ranks as the
-   case it is. Without this a signed-in-the-morning Contract Sent sat at the
-   very top of the floor's list all day on the strength of having arrived
-   recently, which is the opposite of what the fresh tier is for. */
-/* No Response alone, now that New Lead is not dialled at all. The tier still
-   earns its place: a lead that rang out yesterday is the one worth trying
-   again today, and it is still the only unworked stage the floor touches. */
-const FRESH_STAGES = new Set(['no response'])
+export const ACCIDENT_FIELD_ID = 'YKk0RFckpkrdvYTVVNkg'
 
-/** Is this lead inside its first 48 hours AND still unworked? */
-export function isFresh(
-  leadCreatedAt: string | Date | null | undefined,
-  stageName?: string | null,
-  now = Date.now(),
-): boolean {
-  if (!leadCreatedAt) return false
-  /* Called with no stage — scheduling, which asks only about age. */
-  if (stageName !== undefined && !FRESH_STAGES.has(String(stageName ?? '').trim().toLowerCase())) {
-    return false
-  }
-  const t = leadCreatedAt instanceof Date ? leadCreatedAt.getTime() : Date.parse(leadCreatedAt)
-  if (!Number.isFinite(t)) return false
-  return now - t < FRESH_WINDOW_HOURS * 3_600_000
+/** Blank is read as the fresher band, which is what was asked for. */
+export const DEFAULT_ACCIDENT_BAND: AccidentBand = 'past_30_days'
+
+export function accidentBandOf(raw: string | null | undefined): AccidentBand {
+  const s = String(raw ?? '')
+    .normalize('NFKD').replace(/[̀-ͯ]/g, '')   // ultimos, not últimos
+    .toLowerCase().trim()
+  if (!s) return DEFAULT_ACCIDENT_BAND
+  if (s.includes('30')) return 'past_30_days'
+  if (s.includes('12')) return 'past_12_months'
+  return 'past_12_months'
+}
+
+// ─── The ladder ──────────────────────────────────────────────────────────────
+
+/* Four rungs now, where there were eight.
+
+   A callback still outranks everything: a named rep promised a named person
+   a time. Below it the tiers, and inside tier 2 the accident band. Gaps of
+   100 so a rung can be inserted later without renumbering. */
+export const RANK = {
+  CALLBACK:        1000,
+  TIER1:            900,
+  TIER2_30_DAYS:    600,
+  TIER2_12_MONTHS:  500,
+} as const
+
+/** The minimum shape the ladder needs to rank something. */
+export interface Rankable {
+  stage_name:      string | null
+  is_callback:     boolean | null
+  lead_created_at: string | null
+  accident_band:   string | null
+  due_from:        string | null
+  due_until:       string | null
+}
+
+/* Below every real tier. A row that cannot be placed must not outrank one
+   that can, and must not quietly inherit the top of tier 2. */
+export const RANK_UNPLACEABLE = 0
+
+export function rankOf(a: Rankable, now = Date.now()): number {
+  if (a.is_callback) return RANK.CALLBACK
+  const tier = tierOf(a.lead_created_at, now)
+  if (tier === 1) return RANK.TIER1
+  /* No arrival date, or an age outside both windows. tierOf answers null
+     for both, and the old code fell straight through to the band check —
+     so a row with no lead_created_at at all was ranked as a tier-2 lead
+     with a 30-day accident, which is the second-highest rung in the
+     system. Ninety-eight such rows were sitting in today's plan. */
+  if (tier === null) return RANK_UNPLACEABLE
+  return accidentBandOf(a.accident_band) === 'past_30_days'
+    ? RANK.TIER2_30_DAYS
+    : RANK.TIER2_12_MONTHS
+}
+
+/* What to show a rep for why this lead is in front of them.
+
+   Three answers, and they are the three tiers of the queue — a rep looking
+   at a row should be able to say which bucket it came out of without
+   working it out from a date. The stage name is not the answer: every lead
+   here is one of four stages and the stage is a filter, not a reason. */
+export type QueueBucket = 'callback' | 'new_lead' | 'past_30_days' | 'past_12_months'
+
+export type QueueBucketOrNone = QueueBucket | 'unplaceable'
+
+export function bucketOf(a: Rankable, now = Date.now()): QueueBucketOrNone {
+  if (a.is_callback) return 'callback'
+  const tier = tierOf(a.lead_created_at, now)
+  if (tier === 1) return 'new_lead'
+  if (tier === null) return 'unplaceable'
+  return accidentBandOf(a.accident_band) === 'past_30_days'
+    ? 'past_30_days'
+    : 'past_12_months'
+}
+
+export const BUCKET_LABEL: Record<QueueBucketOrNone, string> = {
+  callback:       'Callback',
+  new_lead:       'New lead · first 72h',
+  past_30_days:   'Accident in past 30 days',
+  past_12_months: 'Accident within 12 months',
+  unplaceable:    'No arrival date — not called',
+}
+
+/* The same three, said in two words for a narrow column. */
+export const BUCKET_SHORT: Record<QueueBucketOrNone, string> = {
+  callback:       'Callback',
+  new_lead:       'New lead',
+  past_30_days:   'Past 30 days',
+  past_12_months: 'Within 12 mo',
+  unplaceable:    'No date',
+}
+
+export function rankLabel(a: Rankable, now = Date.now()): string {
+  return BUCKET_LABEL[bucketOf(a, now)]
 }
 
 /** Is this slot open right now? */
@@ -154,57 +230,18 @@ export function inWindow(
   return now >= f && now < u
 }
 
-/** The minimum shape the ladder needs to rank something. */
-export interface Rankable {
-  stage_name:      string | null
-  is_callback:     boolean | null
-  lead_created_at: string | null
-  due_from:        string | null
-  due_until:       string | null
-}
-
-/* Where this row sits on the ladder. First match wins.
-
-   An appointment is never "fresh". It is a booked event — called at its time,
-   once — and giving a same-day appointment the fresh treatment would put one
-   lead in seven consecutive slots at the very top of the floor's list. */
-export function rankOf(a: Rankable, now = Date.now()): number {
-  if (a.is_callback) return RANK.CALLBACK
-
-  const stage = String(a.stage_name ?? '').trim().toLowerCase()
-
-  if (stage === 'appointment scheduled') {
-    return inWindow(a.due_from, a.due_until, now) ? RANK.APPOINTMENT_LIVE : APPOINTMENT_MISSED_RANK
-  }
-
-  if (isFresh(a.lead_created_at, stage, now)) return RANK.FRESH
-
-  return STAGE_RANK[stage] ?? RANK.NO_RESPONSE
-}
-
-/** What to show a rep for why this lead is in front of them. */
-export function rankLabel(a: Rankable, now = Date.now()): string {
-  const r = rankOf(a, now)
-  if (r === RANK.CALLBACK)         return 'Callback'
-  if (r === RANK.FRESH)            return 'New lead'
-  if (r === RANK.APPOINTMENT_LIVE) return 'Appointment now'
-  const stage = String(a.stage_name ?? '').trim()
-  if (stage.toLowerCase() === 'appointment scheduled') return 'Missed appointment'
-  return stage || 'Lead'
-}
-
 // ─── Ordering ────────────────────────────────────────────────────────────────
 
 /* A lead that was just dialled is not dialled again for this long, whatever
-   the schedule says. It matches the fresh cadence, so the hardest-chased lead
+   the schedule says. It matches the tier-1 beat, so the hardest-chased lead
    in the system sets the floor for everything else. Callbacks are exempt —
    a promised time is a promise. */
 export const MIN_REDIAL_GAP_MS = 2 * 60 * 60 * 1000
 
 export interface Sortable extends Rankable {
-  id:              string
-  contact_id:      string
-  attempt_number:  number | null
+  id:               string
+  contact_id:       string
+  attempt_number:   number | null
   stage_changed_at: string | null
 }
 
@@ -215,18 +252,17 @@ const ms = (v: string | null | undefined): number => {
 
 /* The one comparator. Most significant first:
 
-     1. the ladder
-     2. a slot that is open right now, over one that has passed
-     3. freshest first — whoever moved most recently
+     1. the ladder — callback, then tier 1, then tier 2 by accident band
+     2. most recently arrived first
+     3. a slot open now, over one that has passed
      4. never called, over already called
      5. waiting longest since their last call
      6. earliest unfinished attempt, then earliest slot
 
-   The ladder comes before the open-slot test on purpose. A missed slot is a
-   schedule that slipped, not a demotion: a brand-new lead whose 2pm slot went
-   by is still a brand-new lead, and must not fall behind a no-response that
-   happens to be inside its window. Openness breaks ties within a tier, which
-   is where it belongs. */
+   Arrival now outranks the open-slot test, which is the shape of the new
+   rules: tier 2 is a list worked from the top, and a lead's position in it
+   is its arrival date. A slot that happens to be open does not promote a
+   three-week-old lead over yesterday's. */
 export function compare(
   a: Sortable,
   b: Sortable,
@@ -239,8 +275,8 @@ export function compare(
 
   return (
     rankOf(b, now) - rankOf(a, now) ||
-    flag(inWindow(b.due_from, b.due_until, now)) - flag(inWindow(a.due_from, a.due_until, now)) ||
     (ms(b.lead_created_at) || ms(b.stage_changed_at)) - (ms(a.lead_created_at) || ms(a.stage_changed_at)) ||
+    flag(inWindow(b.due_from, b.due_until, now)) - flag(inWindow(a.due_from, a.due_until, now)) ||
     (aDialed === undefined ? 0 : 1) - (bDialed === undefined ? 0 : 1) ||
     (aDialed ?? 0) - (bDialed ?? 0) ||
     (a.attempt_number ?? 0) - (b.attempt_number ?? 0) ||
@@ -293,22 +329,29 @@ export function dialedTooRecently(
 
 // ─── Scheduling ──────────────────────────────────────────────────────────────
 
-/* The calling day, in the lead's own local time. Nobody is rung before 8:30
-   in the morning or after 8:30 at night wherever they live. */
+/* Tier 1's calling window, in Eastern.
+
+   Eastern and not the lead's own zone, because this is a floor schedule
+   rather than a politeness rule: the eight calls are the shift, and they
+   have to mean the same hours for every rep whatever the lead's timezone.
+   The eighth slot starts at 1am Eastern and the window closes at 3am
+   Eastern, which is midnight Pacific — the end of the calling day on the
+   west coast, where most of these leads are. Sixteen hours, eight calls. */
+export const TIER1_TZ          = 'America/New_York'
+export const TIER1_START_H     = 11      // 11am Eastern = 8am Pacific
+export const TIER1_CALLS       = 8
+export const TIER1_GAP_MINUTES = 120     // 8 × 2h = 16h: 11am ET → 3am ET = 12am PT
+
+/* Tier 2's calling day, in the LEAD's local time.
+
+   Here politeness is the rule: these are older leads worked down a list,
+   and nobody is rung before 8:30 in the morning or after 8:30 at night
+   wherever they live. */
 export const DAY_START_H = 8,  DAY_START_M = 30
 export const DAY_END_H   = 20, DAY_END_M   = 30
 
-/* How many times a lead in each stage is called per day, once it is no longer
-   fresh. The database table dialer_cadence_rules can override any of these;
-   this is what applies when it has nothing to say. */
-export const DEFAULT_CADENCE: Record<string, number> = {
-  'appointment scheduled': 1,
-  'mia':                   6,
-  'contract sent':         2,
-  'chase':                 3,
-  'follow up required':    3,
-  'no response':           4,
-}
+/** Tier 2 is a list, not a cadence: one call a day, available all day. */
+export const TIER2_CALLS_PER_DAY = 1
 
 /* Turn a wall-clock time in some timezone into the UTC instant it names.
 
@@ -336,88 +379,51 @@ export interface Slot {
   dayEndsAt: Date
 }
 
-/* Today's calling slots for one lead.
+/* Today's calling slots for one lead. The tier decides the shape.
 
-   Two schedules, and which one applies is decided by age alone:
+   TIER 1 — eight fixed slots, 11am Eastern on a two-hour beat, the last
+   running to 1am Eastern the next morning. Fixed rather than counted from
+   the lead's arrival: a lead that lands at 4pm joins the beat at 5pm and
+   gets the rest of the day's slots, instead of starting its own private
+   rhythm that nobody on the floor is working to.
 
-   FRESH — inside 48 hours of arriving. A slot every two hours, counted from
-   the minute the lead landed rather than from a fixed boundary, so a lead
-   that arrives at 2:10pm is called at 2:10, not held until some block opens.
-   On the second day it picks up at 8:30am and keeps the two-hour beat until
-   the 48 hours are up.
-
-   SETTLED — older than that. Its stage's calls-per-day, spread evenly across
-   the calling day. Four calls land every three hours, six every two; the
-   spacing falls out of the count instead of being hand-mapped onto named
-   blocks, which is how the old six-call cadence ended up with two slots
-   stacked on the same window.
-
-   A slot runs until the next one starts, and the last runs to the end of the
-   day — so a slot nobody worked stays visible rather than evaporating. */
+   TIER 2 — one slot spanning the lead's whole local calling day. It is a
+   list, and its order comes from the ladder, not from a time of day. */
 export function slotsForDay(opts: {
-  planDate:      string          // YYYY-MM-DD, the lead's local day
-  timezone:      string
-  callsPerDay:   number
-  leadCreatedAt: Date | null     // when the lead first arrived
-  stageName?:    string | null   // decides fresh the same way the ladder does
+  planDate:      string          // YYYY-MM-DD, Eastern
+  timezone:      string          // the lead's own zone, for tier 2
+  leadCreatedAt: Date | null
   now?:          Date
 }): Slot[] {
-  const { planDate, timezone, callsPerDay, leadCreatedAt, stageName } = opts
+  const { planDate, timezone, leadCreatedAt } = opts
+  const now = opts.now ?? new Date()
+  const tier = tierOf(leadCreatedAt, now.getTime())
+  if (tier === null) return []
+
+  if (tier === 1) {
+    const first = wallClockToUTC(planDate, TIER1_START_H, 0, TIER1_TZ)
+    const gapMs = TIER1_GAP_MINUTES * 60_000
+    const end   = new Date(first.getTime() + TIER1_CALLS * gapMs)   // 1am Eastern
+    const starts: Date[] = []
+    for (let i = 0; i < TIER1_CALLS; i++) {
+      const t = new Date(first.getTime() + i * gapMs)
+      /* A lead that arrives at 4pm does not get the 11am and 1pm slots it
+         was never present for — they would be planned already missed. */
+      if (leadCreatedAt && t.getTime() < leadCreatedAt.getTime()) continue
+      starts.push(t)
+    }
+    return starts.map((dueFrom, i) => ({
+      dueFrom,
+      dueUntil:  starts[i + 1] ?? end,
+      dayEndsAt: end,
+    }))
+  }
 
   const dayStart = wallClockToUTC(planDate, DAY_START_H, DAY_START_M, timezone)
   const dayEnd   = wallClockToUTC(planDate, DAY_END_H,   DAY_END_M,   timezone)
   if (dayEnd <= dayStart) return []
-
-  /* No block label. The day used to be carved into four named parts and
-     every slot tagged with the one it fell in, which meant a lead's time was
-     described twice — once as a clock range, once as a word that only
-     approximated it. A slot every two hours does not land in four buckets,
-     so the word had stopped agreeing with the times beside it. The range is
-     the whole truth; the label was noise on top of it. */
-  const build = (starts: Date[]): Slot[] =>
-    starts.map((dueFrom, i) => ({
-      dueFrom,
-      dueUntil:  starts[i + 1] ?? dayEnd,
-      dayEndsAt: dayEnd,
-    }))
-
-  // ── Fresh: every two hours, for as long as the lead is still fresh ──────
-  /* The same test the ladder uses, stage included. Scheduling and ranking
-     have to agree: a lead given the two-hour cadence but ranked as Contract
-     Sent would be planned for six calls it would never climb high enough to
-     receive. */
-  if (leadCreatedAt && isFresh(leadCreatedAt, stageName, dayStart.getTime())) {
-    const gapMs    = FRESH_GAP_MINUTES * 60_000
-    const freshEnd = leadCreatedAt.getTime() + FRESH_WINDOW_HOURS * 3_600_000
-    const stop     = Math.min(dayEnd.getTime(), freshEnd)
-
-    /* Counted from arrival on the day it arrives, so a lead that lands at
-       2:10pm is called at 2:10 rather than waiting for a boundary. On every
-       following day the beat restarts at 8:30 — anchoring it to the original
-       minute would hand a 2:10pm lead a 10:10am first call the next morning
-       and silently give away the first two hours of the day. */
-    const anchor = Math.max(leadCreatedAt.getTime(), dayStart.getTime())
-    const starts: Date[] = []
-    for (let t = anchor; t < stop; t += gapMs) starts.push(new Date(t))
-    if (starts.length) return build(starts)
-    /* Arrived after the calling day closed — nothing today; tomorrow's plan
-       picks it up at 8:30. */
-    if (leadCreatedAt.getTime() >= dayEnd.getTime()) return []
-  }
-
-  // ── Settled: N calls spread evenly across the calling day ───────────────
-  const n = Math.max(1, Math.min(8, Math.round(callsPerDay)))
-  const span = dayEnd.getTime() - dayStart.getTime()
-  const step = span / n
-  const starts = Array.from({ length: n }, (_, i) => new Date(dayStart.getTime() + i * step))
-  return build(starts)
+  return [{ dueFrom: dayStart, dueUntil: dayEnd, dayEndsAt: dayEnd }]
 }
-
-/* A lead that has sat untouched in its stage this long is not worth a rep's
-   time against one from this morning, so it never reaches the queue at all.
-   Dropped at plan time rather than filtered at serve time, where it would
-   still be counted and shown. */
-export const MAX_LEAD_AGE_DAYS = 21
 
 /** The Eastern calendar date. Every plan_date in the system is one of these. */
 export const QUEUE_TZ = 'America/New_York'

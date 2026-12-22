@@ -3,7 +3,17 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/app/dialer/_lib/supabase'
-import { rankLabel, formatSlot } from '@/app/dialer/_lib/queue-rules'
+import { rankLabel, formatSlot, bucketOf, BUCKET_SHORT, type QueueBucketOrNone } from '@/app/dialer/_lib/queue-rules'
+
+/* One colour per tier of the queue. Warm for the thing that must be called
+   now, cool for the backlog, neutral for the promise already made. */
+const BUCKET_PILL: Record<QueueBucketOrNone, string> = {
+  callback:       'bg-primary/15 text-primary',
+  new_lead:       'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  past_30_days:   'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  past_12_months: 'bg-muted text-muted-foreground',
+  unplaceable:    'bg-destructive/15 text-destructive',
+}
 import { stateForPhone } from '@/app/dialer/_lib/area-codes'
 import { FIRM_LABEL } from '@/app/dialer/_lib/firms'
 
@@ -568,7 +578,7 @@ This used to group by assigned rep and then by block, which is
             { label: 'Callbacks',      value: summary.callbacks, accent: summary.callbacks > 0 },
             { label: 'In Buffer',      value: summary.buffered },
             { label: 'On Call',        value: summary.leased },
-            { label: 'LHP / Fears / J&M',   value: `${summary.byFirm.lhp} / ${summary.byFirm.fears} / ${summary.byFirm.jm}` },
+            { label: 'LHP / BLG+DKL / J&M', value: `${summary.byFirm.lhp} / ${summary.byFirm.fears} / ${summary.byFirm.jm}` },
           ].map(({ label, value, accent }) => (
             <div key={label} className="border-r border-border bg-card px-3 py-3 last:border-r-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
@@ -593,7 +603,8 @@ This used to group by assigned rep and then by block, which is
           className="rounded-lg border border-input bg-card px-3 py-1.5 text-sm text-foreground">
           <option value="">All firms</option>
           <option value="lhp">Larry H. Parker</option>
-          <option value="fears">Fears Law</option>
+          <option value="blg">Bernard Law</option>
+          <option value="dkl">DK Law</option>
           <option value="jm">Jacoby &amp; Meyers</option>
         </select>
 
@@ -935,17 +946,25 @@ This used to group by assigned rep and then by block, which is
 
                           A lead's position on this page is decided by its
                           tier, and for the two tiers that cut across stages
-                          — a lead inside its first 48 hours, an appointment
-                          live right now — the stage name alone cannot
-                          explain why it is sitting where it is. */}
+                          — a lead inside its first 72 hours, or an older one
+                          ordered by how recent the accident was — the stage
+                          name alone cannot explain why it sits where it
+                          does. `item` carries accident_band off the row, so
+                          the label reads the same value the ladder ranked
+                          on rather than defaulting to the fresher band. */}
                       {(() => {
-                        const tier = rankLabel(item as any)
-                        return tier === item.stage_name ? (
-                          <p className="text-xs text-muted-foreground">{item.stage_name}</p>
-                        ) : (
-                          <p className="text-xs">
-                            <span className="font-semibold text-primary">{tier}</span>
-                            <span className="text-muted-foreground"> · {item.stage_name}</span>
+                        /* The bucket as a pill, because this is the column
+                           somebody scans down to see what the floor is
+                           actually working. Three colours for three tiers:
+                           the eye finds "how much of this page is still
+                           new leads" far faster than it reads a sentence. */
+                        const bucket = bucketOf(item as any)
+                        return (
+                          <p className="text-xs flex items-center gap-1.5">
+                            <span className={`rounded-full px-1.5 py-0.5 font-semibold ${BUCKET_PILL[bucket]}`}>
+                              {BUCKET_SHORT[bucket]}
+                            </span>
+                            <span className="text-muted-foreground">{item.stage_name}</span>
                           </p>
                         )
                       })()}

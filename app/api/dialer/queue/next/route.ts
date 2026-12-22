@@ -37,9 +37,29 @@ export async function GET(req: NextRequest) {
   const db    = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const today = todayEastern()
 
-  // Refill the buffer first (so rep always has 5 ready)
+  /* Clear out anything the rep is holding that must not be dialled, then
+     refill.
+
+     A buffered row keeps the stage its lead was in when the plan was built.
+     When a stage stops being callable — Appointment Scheduled and MIA both
+     did — those rows are filtered out of the list below but still occupy a
+     slot in the buffer, so the rep sees four leads under a heading that
+     says five and the missing one never comes back. Cancelling them frees
+     the slot so the refill can replace it with something dialable. */
+  const { data: holding } = await db.from('dialer_attempts')
+    .select('id, stage_name')
+    .eq('plan_date', today)
+    .eq('status', 'buffered')
+    .eq('buffered_for', rep)
+  const dead = (holding ?? []).filter(a => isNeverCallStage(a.stage_name)).map(a => a.id)
+  if (dead.length) {
+    await db.from('dialer_attempts')
+      .update({ status: 'cancelled', buffered_for: null, buffered_at: null, updated_at: new Date().toISOString() })
+      .in('id', dead)
+  }
+
   const { fillBuffer } = await import('@/app/dialer/_lib/queue-engine')
-  await fillBuffer(rep, 5).catch(console.error)
+  await fillBuffer(rep, count).catch(console.error)
 
   // Return current buffer (buffered + leased attempts for this rep)
   const { data } = await db.from('dialer_attempts')
