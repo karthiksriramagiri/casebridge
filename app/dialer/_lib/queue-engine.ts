@@ -1608,10 +1608,49 @@ async function tagGHLContact(contactId: string, tags: string[]) {
 
 /** Used by the call-start endpoint to block a suppressed lead. */
 export async function isLeadSuppressed(contactId: string): Promise<boolean> {
-  const { data } = await db().from('dialer_lead_state')
-    .select('suppressed').eq('contact_id', contactId).maybeSingle()
-  return data?.suppressed === true
+  return (await leadSuppression(contactId)).suppressed
 }
+
+/* Why a lead is suppressed, not just whether.
+
+   `suppressed` covers two unrelated things. A rep taking a lead off their
+   list sets it with no reason; the SMS drip sets it with a Twilio code
+   when a number unsubscribes or turns out not to exist. Only the second is
+   anything like a Do Not Call registration, and of the nine suppressed
+   leads on the floor when this was written, eight were the first kind —
+   yet every one of them was refused at dial time with "Lead is on the Do
+   Not Call list", which is both false and alarming. */
+export interface LeadSuppression {
+  suppressed: boolean
+  reason:     string | null
+  /** Message to show a rep who tries to dial it. */
+  message:    string
+}
+
+const OPT_OUT_CODES: Record<string, string> = {
+  twilio_error_21610: 'This number has replied STOP and cannot be texted or called.',
+  twilio_error_21614: 'This number is not a valid mobile number.',
+  twilio_error_21211: 'This number is not a valid phone number.',
+}
+
+export async function leadSuppression(contactId: string): Promise<LeadSuppression> {
+  const { data } = await db().from('dialer_lead_state')
+    .select('suppressed, suppressed_reason').eq('contact_id', contactId).maybeSingle()
+  if (data?.suppressed !== true) return { suppressed: false, reason: null, message: '' }
+
+  const reason = data.suppressed_reason ?? null
+  return {
+    suppressed: true,
+    reason,
+    message: (reason && OPT_OUT_CODES[reason])
+      ?? (reason === REMOVED_BY_REP
+        ? 'This lead was removed from calling by a rep.'
+        : 'This lead was taken out of calling. It is not on the Do Not Call list.'),
+  }
+}
+
+/** Written by remove-lead so a rep's removal is distinguishable later. */
+export const REMOVED_BY_REP = 'removed_by_rep'
 
 /** @deprecated the cap is enforced by fills counting what a rep holds. */
 export async function enforceBufferCap(count = BUFFER_SIZE): Promise<number> {

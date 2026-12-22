@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import twilio from 'twilio'
 import { createClient } from '@supabase/supabase-js'
-import { claimForCall, isLeadSuppressed } from '@/app/dialer/_lib/queue-engine'
+import { claimForCall, leadSuppression } from '@/app/dialer/_lib/queue-engine'
 import { getNumberPool, selectCallerId } from '@/app/dialer/_lib/number-pool'
 
 function supabaseAdmin() {
@@ -22,9 +22,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'phone and identity required' }, { status: 400 })
   }
 
-  // Hard block on suppressed (DNC) leads — checked at dial time as final safety net
-  if (contactId && await isLeadSuppressed(contactId)) {
-    return NextResponse.json({ error: 'Lead is on the Do Not Call list' }, { status: 403 })
+  /* Hard block on suppressed leads, checked at dial time as a final safety
+     net. The message says WHICH kind, because "Do Not Call" was reported
+     for leads a rep had merely removed from their own list — a frightening
+     thing to read about a lead you were about to ring, and untrue. */
+  if (contactId) {
+    const sup = await leadSuppression(contactId)
+    if (sup.suppressed) {
+      return NextResponse.json({ error: sup.message, reason: sup.reason }, { status: 403 })
+    }
   }
 
   const client = twilio(process.env.TWILIO_ACCOUNT_SID!, process.env.TWILIO_AUTH_TOKEN!)

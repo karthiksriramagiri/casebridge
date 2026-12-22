@@ -37,6 +37,25 @@ export async function GET(req: NextRequest) {
   }
 
   const sb = db()
+
+  /* Drop leads that have been taken out of calling.
+
+     The board builds its list from GHL, which knows nothing about a rep
+     removing a lead or a number opting out — so removed leads kept
+     appearing and every rep who worked the list hit the same refusals at
+     dial time. It is a shared list, so one removed lead is not one rep's
+     problem; it is everybody's. */
+  const allIds = leads.map(l => l.contactId)
+  const suppressed = new Set(
+    (allIds.length === 0 ? [] : (await sb.from('dialer_lead_state')
+      .select('contact_id')
+      .eq('suppressed', true)
+      .in('contact_id', allIds)
+    ).data ?? []).map((r: any) => String(r.contact_id)),
+  )
+  const removedCount = suppressed.size
+  leads = leads.filter(l => !suppressed.has(l.contactId))
+
   const ids = leads.map(l => l.contactId)
 
   /* Calls on these contacts, live or recent. Scoped to the ids on the board
@@ -102,6 +121,9 @@ export async function GET(req: NextRequest) {
     dedicatedNumbers: dedicated,
     counts: {
       total: leads.length,
+      /* Surfaced rather than silently dropped: a day that looks short
+         should be explainable without reading the database. */
+      removed: removedCount,
       onCall: live.size,
       called: last.size,
     },

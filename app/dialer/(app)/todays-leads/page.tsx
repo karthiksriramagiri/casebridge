@@ -40,7 +40,7 @@ interface Lead {
 interface Board {
   window: { offset: number; date: string; label: string }
   dedicatedNumbers: number
-  counts: { total: number; onCall: number; called: number }
+  counts: { total: number; onCall: number; called: number; removed?: number }
   leads: Lead[]
 }
 
@@ -357,7 +357,9 @@ export default function TodaysLeadsPage() {
         ))}
         {board && (
           <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-            {board.counts.total} leads · {board.counts.onCall} on a call now
+            {board.counts.total} leads
+            {board.counts.removed ? ` · ${board.counts.removed} removed` : ''}
+            {' · '}{board.counts.onCall} on a call now
           </span>
         )}
       </div>
