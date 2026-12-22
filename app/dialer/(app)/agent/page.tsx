@@ -6,6 +6,8 @@ import { useCall } from '../../_context/call'
 import { useAuth } from '../../_context/auth'
 import { StatusPill } from '../../_components/StatusPill'
 import { MiniQueue } from '../../_components/MiniQueue'
+import { BurstPanel } from '../../_components/BurstPanel'
+import { OverflowBanner } from '../../_components/OverflowBanner'
 import { LeadSearch, type LeadHit } from '../../_components/ui/lead-search'
 import { DISPOSITIONS, type RepStatus, type Disposition, type Lead, type QueueLead } from '../../_types'
 
@@ -1013,6 +1015,11 @@ export default function AgentPage() {
        percentage height inside it resolved to nothing, which is what
        collapsed the three rails into a stack. */
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
+      {/* Fires on any rep's screen but the one whose burst it was: somebody
+          answered and had nowhere to go. Fixed to the top of the viewport
+          because it has to be seen during a call, not between two. */}
+      <OverflowBanner identity={authIdentity || identity} />
+
       {/* ── Left rail: what to call ── */}
       <div className="flex w-full shrink-0 flex-col border-b border-border bg-muted/50 md:h-full md:w-72 md:border-b-0 md:border-r">
         {/* Search first. A rep with a name in front of them — a callback
@@ -1115,6 +1122,16 @@ export default function AgentPage() {
             Connecting to Twilio…
           </div>
         )}
+
+        {/* Burst dial, above the status card.
+
+            It lived in the left rail, which is 288px wide — the heading
+            wrapped to one word a line and the lane list had nowhere to go.
+            It belongs in the centre column with the phone, because that is
+            where a rep looks while a call is being set up. */}
+        <div className="w-full max-w-sm">
+          <BurstPanel identity={authIdentity || identity} />
+        </div>
 
         {/* Status bar */}
         <div className="flex w-full max-w-sm items-center justify-between rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
