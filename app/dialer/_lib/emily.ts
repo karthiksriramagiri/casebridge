@@ -9,9 +9,12 @@ import type { RepState } from './floor-watch'
 
    What she must keep is the SIGNAL. "You're slow" can only be resented;
    "no calls for 14 min, clocked in, nothing in GHL" can be checked, and
-   corrected when she is wrong — which she sometimes is, because GHL does
-   not report a call that is still running. Naming the evidence is what
-   keeps a blunt message fair. */
+   argued with. Naming the evidence is what keeps a blunt message fair.
+
+   She can now see a GHL call that is still running, so she no longer
+   fires at a rep in the middle of one — the case that produced her worst
+   message to date. The hedging below stays anyway: being able to see a
+   live call is not the same as seeing everything a rep might be doing. */
 
 const CHANNEL = (process.env.SLACK_HR_CHANNEL ?? '').trim()
 const TOKEN   = (process.env.SLACK_HR_BOT_TOKEN ?? '').trim()
@@ -27,12 +30,9 @@ export function nudgeText(rep: RepState): string {
   /* What GHL says, in the rep's favour wherever possible.
 
      Stated as an observation about what SHE can see, never as a verdict
-     on what they were doing. GHL does not report a call that is still
-     running, so "you're not on GHL either" is a claim she cannot actually
-     support — "it doesn't look like you're on a GHL call" is the same
-     information without asserting something that is wrong often enough
-     to matter. When there is a recent call to name, naming it shows the
-     working and makes the message arguable rather than accusatory. */
+     on what they were doing. Naming the last call shows the working and
+     makes the message arguable rather than accusatory — a rep who was
+     genuinely busy can point at the thing she got wrong. */
   const ghl = rep.lastGhlCallEndedAt
     ? ` Your last GHL call ended ${Math.floor((Date.now() - rep.lastGhlCallEndedAt) / 60000)} min ago.`
     : ' I\'m not seeing anything in GHL either.'

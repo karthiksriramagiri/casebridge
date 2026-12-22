@@ -76,6 +76,10 @@ export async function runTool(name: string, input: any, ctx: ToolContext): Promi
       reps: reps.map(r => ({
         name: r.name, clockedIn: r.clockedIn, onCall: r.onDialerCall,
         minutesSinceLastCall: r.idleMs === null ? null : Math.floor(r.idleMs / 60000),
+        /* Called out separately from `status` so she answers "is Camilo on
+           a call?" with the fact rather than by parsing her own prose. */
+        onGhlCallForMinutes: r.onGhlCallSince === null
+          ? null : Math.max(1, Math.floor((Date.now() - r.onGhlCallSince) / 60000)),
         status: r.reason,
       })),
     })

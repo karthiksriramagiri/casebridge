@@ -10,12 +10,11 @@ import { PageHeader, PageBody } from '@/app/teams/_components/shared'
    that was asked for. And is she right — the thing that decides whether
    the first number means anything.
 
-   The second is here because this monitor has a known blind spot: GHL
-   does not report a call that is still running, so a rep deep in a long
-   call looks idle. Reply rate is the closest available proxy for whether
-   a nudge landed on somebody who deserved it. A rep who answers is
-   usually a rep who was genuinely away; a run of nudges nobody answers
-   means she is wrong, or being ignored, and both need acting on. */
+   The second is here because a nudge aimed at the wrong person costs
+   more than a missed one. Reply rate is the closest available proxy: a
+   rep who answers is usually a rep who was genuinely away; a run of
+   nudges nobody answers means she is wrong, or being ignored, and both
+   need acting on. Watch it after any change to what counts as idle. */
 
 interface Live {
   name: string; clockedIn: boolean; onDialerCall: boolean
@@ -191,7 +190,7 @@ export default function EmilyPage() {
               {d.recent.length === 0 ? (
                 <p className="px-4 py-6 text-center text-sm text-muted-foreground">
                   Nothing yet. She posts only when a monitored rep is clocked in, silent on the
-                  dialer for 10 minutes, and has no GHL call in the last 2.
+                  dialer for 10 minutes, not on a GHL call, and has not finished one in the last 10.
                 </p>
               ) : (
                 <div className="divide-y divide-border">
