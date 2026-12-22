@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, skipped: 'quiet hours (12:30am-11am ET)' })
   }
 
-  const { reps, ghlAvailable } = await readFloor(now)
+  const { reps, ghlAvailable, unattributedLive } = await readFloor(now)
 
   /* GHL down means nobody can be excused by a call we cannot see. Checking
      anyway would turn an outage into a round of accusations, so the round
@@ -48,8 +48,13 @@ export async function GET(req: NextRequest) {
   }
 
   const candidates = reps.filter(r => r.needsNudge)
-  if (!candidates.length) {
-    return NextResponse.json({ ok: true, checked: reps.length, nudged: 0, reps })
+  /* A dry run is for reading the floor, so it reports every rep and why —
+     holding that back when somebody happens to be inside the cooldown made
+     the one case worth inspecting the one case invisible. */
+  if (!candidates.length || dryRun) {
+    if (!candidates.length) {
+      return NextResponse.json({ ok: true, checked: reps.length, nudged: 0, unattributedLive, reps })
+    }
   }
 
   /* One message per rep per half hour. Without this a rep away for an hour
@@ -82,5 +87,9 @@ export async function GET(req: NextRequest) {
     sent.push(rep.name)
   }
 
-  return NextResponse.json({ ok: true, checked: reps.length, nudged: sent.length, sent, heldByCooldown: held, dryRun })
+  return NextResponse.json({
+    ok: true, checked: reps.length, nudged: sent.length, sent,
+    heldByCooldown: held, unattributedLive, dryRun,
+    ...(dryRun ? { reps } : {}),
+  })
 }

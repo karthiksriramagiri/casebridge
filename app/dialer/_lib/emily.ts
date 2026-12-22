@@ -40,9 +40,16 @@ export function nudgeText(rep: RepState): string {
      on what they were doing. Naming the last call shows the working and
      makes the message arguable rather than accusatory — a rep who was
      genuinely busy can point at the thing she got wrong. */
-  const ghl = rep.lastGhlCallEndedAt
-    ? ` Your last GHL call ended ${Math.floor((Date.now() - rep.lastGhlCallEndedAt) / 60000)} min ago.`
-    : ' I\'m not seeing anything in GHL either.'
+  /* Only worth saying if it is recent. The scan reads whole conversations,
+     which can hold calls from days back, and quoting one produced "your
+     last GHL call ended 1377 min ago" — true, useless, and it made the
+     whole message look broken. Anything beyond an hour is simply not
+     mentioned. */
+  const ghlMins = rep.lastGhlCallEndedAt === null
+    ? null : Math.floor((Date.now() - rep.lastGhlCallEndedAt) / 60000)
+  const ghl = ghlMins !== null && ghlMins <= 60
+    ? ` Your last GHL call ended ${ghlMins} min ago.`
+    : ' I\'m not seeing a recent GHL call either.'
 
   /* Question first, instruction second. The order matters: asking after
      telling reads as rhetorical, and a rep who was genuinely busy has

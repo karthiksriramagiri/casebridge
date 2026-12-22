@@ -87,26 +87,54 @@ export interface RepState {
 
 /* What each GHL user's phone has been doing recently.
 
-   Two separate facts per rep, because they answer different questions:
-   `liveSince` is a call that has not ended (they are busy right now), and
-   `lastEndedAt` is the most recent call that has (they were busy a moment
-   ago). A rep is excused by either one.
+   Three facts come back. `liveSince` is a call that has not ended, so the
+   rep is busy right now. `lastEndedAt` is the most recent call that has
+   ended. And `unattributedLive` is a live call GHL did not attach a user
+   to — which is nobody's and everybody's, and is handled separately below.
 
-   One page of conversations sorted by last activity, then the call
-   messages inside them. Conversations are only read when their last
-   message is newer than the window, so a quiet floor costs one request. */
+   ─── Inbound calls carry no user ──────────────────────────────────────────
+
+   Measured over 73 calls in three hours: all 71 outbound ones named a
+   userId and both inbound ones named nobody. The conversation and the
+   contact carry no assignee either, so an inbound call cannot be matched to
+   the rep on it by any field GHL exposes.
+
+   That is how Ziyad got tagged while on the phone with a prospect who had
+   called him back. Since a live unattributed call could belong to any rep,
+   the only honest response is to nudge nobody while one is up.
+
+   ─── Keeping the request count sane ───────────────────────────────────────
+
+   A page of 100 conversations now spans about 46 minutes, and reading the
+   messages inside every one of them would be hundreds of requests every
+   five minutes against a daily GHL quota this account has exhausted before.
+   Two narrower passes instead:
+
+     ends   conversations touched inside the excusal window, read in full,
+            because a call that ended can be followed by an SMS and so is
+            not always the last message.
+     live   conversations across the whole horizon whose LAST message is a
+            call — which every call still in progress is, by definition. */
 export interface GhlActivity { liveSince: number | null; lastEndedAt: number | null }
 
-async function recentGhlCallActivity(now: number): Promise<Map<string, GhlActivity>> {
+export interface GhlFloor {
+  byUser: Map<string, GhlActivity>
+  /** Start time of the oldest live call GHL attached no user to, if any. */
+  unattributedLive: number | null
+}
+
+async function recentGhlCallActivity(now: number): Promise<GhlFloor> {
   const out = new Map<string, GhlActivity>()
+  let unattributedLive: number | null = null
   const headers = {
     Authorization: `Bearer ${(process.env.GHL_API_KEY ?? '').trim()}`,
     Version: '2021-07-28',
     Accept: 'application/json',
   }
-  /* Wide enough to contain any call that could still be running, and to
-     match the live-call cap above. */
-  const horizon = now - LIVE_CALL_MAX_MS
+  const horizon   = now - LIVE_CALL_MAX_MS
+  /* A little wider than the excusal window so a call that ended just
+     outside it is still seen rather than silently becoming "no GHL call". */
+  const endWindow = now - (RECENT_GHL_CALL_MS + 5 * 60 * 1000)
 
   const note = (userId: string, patch: Partial<GhlActivity>) => {
     const cur = out.get(userId) ?? { liveSince: null, lastEndedAt: null }
@@ -116,20 +144,31 @@ async function recentGhlCallActivity(now: number): Promise<Map<string, GhlActivi
   }
 
   try {
-    const res = await ghlFetch(
-      `https://services.leadconnectorhq.com/conversations/search` +
-      `?locationId=${LOCATION_ID}&limit=100&sortBy=last_message_date&sort=desc`,
-      { headers },
-    )
-    if (!res.ok) return out
-    const convos = ((await res.json())?.conversations ?? [])
-      .filter((c: any) => (c.lastMessageDate ?? 0) >= horizon)
+    /* Page back far enough to cover the horizon. One page stopped reaching
+       it as the floor got busier, which made any call older than about
+       forty minutes invisible — exactly the long calls this check is for. */
+    const convos: any[] = []
+    let cursor: number | null = null
+    for (let page = 0; page < 4; page++) {
+      const url = `https://services.leadconnectorhq.com/conversations/search` +
+        `?locationId=${LOCATION_ID}&limit=100&sortBy=last_message_date&sort=desc` +
+        (cursor ? `&startAfterDate=${cursor}` : '')
+      const res = await ghlFetch(url, { headers })
+      if (!res.ok) { if (page === 0) return { byUser: out, unattributedLive }; break }
+      const batch = (await res.json())?.conversations ?? []
+      if (batch.length === 0) break
+      convos.push(...batch.filter((c: any) => (c.lastMessageDate ?? 0) >= horizon))
+      const oldest = batch[batch.length - 1]?.lastMessageDate ?? 0
+      if (oldest < horizon) break
+      cursor = oldest
+    }
 
-    /* A live call only moves its conversation to the top of this list once,
-       when it starts — so a rep twenty minutes into one can sit well down
-       the page on a busy floor. Reading 80 rather than 40 is what keeps
-       the long calls, the ones this check exists for, inside the window. */
-    await Promise.all(convos.slice(0, 80).map(async (c: any) => {
+    const wanted = convos.filter((c: any) =>
+      (c.lastMessageDate ?? 0) >= endWindow ||            // might hold a recent end
+      String(c.lastMessageType) === 'TYPE_CALL',          // might be live
+    )
+
+    await Promise.all(wanted.map(async (c: any) => {
       const m = await ghlFetch(
         `https://services.leadconnectorhq.com/conversations/${c.id}/messages?limit=25`,
         { headers },
@@ -138,25 +177,25 @@ async function recentGhlCallActivity(now: number): Promise<Map<string, GhlActivi
       let msgs = (await m.json())?.messages ?? []
       if (!Array.isArray(msgs)) msgs = msgs.messages ?? []
       for (const x of msgs) {
-        if (x.messageType !== 'TYPE_CALL' || !x.userId) continue
+        if (x.messageType !== 'TYPE_CALL') continue
         const started = Date.parse(x.dateAdded ?? '')
         if (!Number.isFinite(started)) continue
+        /* Conversations are selected by their LAST message, so they can
+           hold calls from days ago. Without this clamp a rep's "last GHL
+           call" could be dredged up from yesterday — one nudge told Ziyad
+           his last call ended 1377 minutes ago. */
+        if (started < horizon) continue
 
         const status = String(x.meta?.call?.status ?? x.status ?? '').toLowerCase()
         if (!TERMINAL_CALL_STATUSES.has(status)) {
-          /* Still up. No duration exists yet, so there is no end to
-             compute — record when it started and let it excuse the rep
-             until it either finishes or ages out. */
-          if (now - started <= LIVE_CALL_MAX_MS) note(x.userId, { liveSince: started })
+          if (!x.userId) {
+            if (unattributedLive === null || started < unattributedLive) unattributedLive = started
+          } else {
+            note(x.userId, { liveSince: started })
+          }
           continue
         }
-        /* `dateUpdated` is when the record was closed, which is the hangup
-           itself. Preferred over `dateAdded + duration` because `dateAdded`
-           is when the phone STARTED RINGING and `duration` counts only talk
-           time — so the sum lands early by however long it rang, measured at
-           18s and 22s on two observed calls. Erring early is the wrong
-           direction here: it ages a rep's last call faster than reality and
-           brings a nudge forward. */
+        if (!x.userId) continue
         const dur    = Number(x.meta?.call?.duration ?? 0) * 1000
         const closed = Date.parse(x.dateUpdated ?? '')
         const summed = started + (Number.isFinite(dur) ? dur : 0)
@@ -172,10 +211,15 @@ async function recentGhlCallActivity(now: number): Promise<Map<string, GhlActivi
     console.error('[floor-watch] GHL lookup failed', err)
     throw err
   }
-  return out
+  return { byUser: out, unattributedLive }
 }
 
-export async function readFloor(now = Date.now()): Promise<{ reps: RepState[]; ghlAvailable: boolean }> {
+export async function readFloor(now = Date.now()): Promise<{
+  reps: RepState[]
+  ghlAvailable: boolean
+  /** Set when a live GHL call has no user on it — see recentGhlCallActivity. */
+  unattributedLive: number | null
+}> {
   const sb = db()
   const today = new Date(now).toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
 
@@ -189,13 +233,19 @@ export async function readFloor(now = Date.now()): Promise<{ reps: RepState[]; g
   ])
 
   let ghl = new Map<string, GhlActivity>()
+  let unattributedLive: number | null = null
   let ghlAvailable = true
-  try { ghl = await recentGhlCallActivity(now) } catch { ghlAvailable = false }
+  try {
+    const floor = await recentGhlCallActivity(now)
+    ghl = floor.byUser
+    unattributedLive = floor.unattributedLive
+  } catch { ghlAvailable = false }
 
   const clockedIn = new Set((open ?? []).map(r => r.profile_id))
 
   return {
     ghlAvailable,
+    unattributedLive,
     reps: (profiles ?? [])
       .filter((p: any) => MONITORED_REPS.includes(String(p.name).trim().toLowerCase() as any))
       .map((p: any) => {
@@ -231,7 +281,12 @@ export async function readFloor(now = Date.now()): Promise<{ reps: RepState[]; g
          also the least excusable moment to interrupt somebody. */
       else if (ghlLiveSince !== null)
         reason = `on a GHL call now (${Math.max(1, Math.floor((now - ghlLiveSince) / 60000))} min)`
-      else if (ghlRecent)      reason = 'finished a GHL call in the last 10 min'
+      else if (ghlRecent)      reason = `finished a GHL call in the last ${Math.round(RECENT_GHL_CALL_MS / 60000)} min`
+      /* An inbound GHL call names no user, so a live one could be this
+         rep's. Nudging through it is how somebody on the phone with a
+         prospect gets told to get back on the dialer. */
+      else if (unattributedLive !== null)
+        reason = `an unattributed inbound call is live (${Math.max(1, Math.floor((now - unattributedLive) / 60000))} min) — can't tell whose`
       else if (!ghlAvailable)  reason = 'GHL unreachable — not judging'
       else if (idleMs === null) { needsNudge = true; reason = 'clocked in, no calls at all today' }
       else if (idleMs >= IDLE_MS) {
