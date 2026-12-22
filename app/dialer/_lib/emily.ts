@@ -23,9 +23,16 @@ export function nudgeText(rep: RepState): string {
   const who = rep.slackUserId ? `<@${rep.slackUserId}>` : rep.name
   const mins = rep.idleMs === null ? null : Math.floor(rep.idleMs / 60000)
 
+  /* Name the dialer. "I haven't seen a call from you in 26 min" followed
+     by "your last GHL call ended 10 min ago" reads as a contradiction —
+     two numbers for what sounds like the same thing — and the rep's first
+     reply is to point at the 10 rather than to answer. The gap she is
+     measuring is dialer silence specifically, so the sentence has to say
+     dialer, which also makes the GHL line beside it an addition rather
+     than a rebuttal. */
   const quiet = mins === null
-    ? "I haven't seen any calls from you yet today"
-    : `I haven't seen a call from you in ${mins} min`
+    ? "you haven't made a call on the dialer at all today"
+    : `it's been ${mins} min since your last call on the dialer`
 
   /* What GHL says, in the rep's favour wherever possible.
 
