@@ -151,8 +151,19 @@ async function recentGhlCallActivity(now: number): Promise<Map<string, GhlActivi
           if (now - started <= LIVE_CALL_MAX_MS) note(x.userId, { liveSince: started })
           continue
         }
-        const dur = Number(x.meta?.call?.duration ?? 0) * 1000
-        note(x.userId, { lastEndedAt: started + (Number.isFinite(dur) ? dur : 0) })
+        /* `dateUpdated` is when the record was closed, which is the hangup
+           itself. Preferred over `dateAdded + duration` because `dateAdded`
+           is when the phone STARTED RINGING and `duration` counts only talk
+           time — so the sum lands early by however long it rang, measured at
+           18s and 22s on two observed calls. Erring early is the wrong
+           direction here: it ages a rep's last call faster than reality and
+           brings a nudge forward. */
+        const dur    = Number(x.meta?.call?.duration ?? 0) * 1000
+        const closed = Date.parse(x.dateUpdated ?? '')
+        const summed = started + (Number.isFinite(dur) ? dur : 0)
+        note(x.userId, {
+          lastEndedAt: Number.isFinite(closed) && closed >= summed ? closed : summed,
+        })
       }
     }))
   } catch (err) {
