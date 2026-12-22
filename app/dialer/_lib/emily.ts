@@ -52,6 +52,31 @@ export function nudgeText(rep: RepState): string {
   return `${who} ${quiet} and you're clocked in.${ghl} What are you working on at the moment? Please get back on the dialer now.`
 }
 
+/* Quiet hours.
+
+   Nothing is posted between 12:30am and 9am Eastern. The floor genuinely
+   runs past midnight — reps were dialling at 11:47pm tonight — so this is
+   not an empty window, and a rep still working through it will not be
+   chased. That is the intended trade: a nudge at 2am reaches somebody who
+   has finished for the night far more often than somebody who is slacking,
+   and the channel wakes everybody else up for nothing either way.
+
+   Computed through Intl rather than a fixed -5 offset so the boundary
+   stays put across daylight saving. */
+export const QUIET_START_MIN = 0 * 60 + 30      // 12:30am ET
+export const QUIET_END_MIN   = 9 * 60           // 9:00am ET
+
+export function inQuietHours(now: number = Date.now()): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(now))
+  const h = Number(parts.find(p => p.type === 'hour')?.value ?? '0')
+  const m = Number(parts.find(p => p.type === 'minute')?.value ?? '0')
+  const mins = h * 60 + m
+  return mins >= QUIET_START_MIN && mins < QUIET_END_MIN
+}
+
 export interface PostResult { ok: boolean; ts?: string; error?: string }
 
 /** Post as Emily. Returns the message ts so a reply can be threaded to it. */

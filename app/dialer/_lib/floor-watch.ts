@@ -45,12 +45,11 @@ import { ghlFetch } from '@/lib/ghl-pipelines'
    somebody should not be pointed at them. */
 export const MONITORED_REPS = ['pablo', 'camilo', 'ziyad', 'mauricio'] as const
 
-/* The GHL window matches the dialer one. Two minutes was tighter than
-   the ten a rep is judged on, which meant somebody who had made a GHL
-   call eight minutes ago was still nudged for being quiet — judged on one
-   clock and excused on a stricter one. */
-const RECENT_GHL_CALL_MS = 10 * 60 * 1000
-const IDLE_MS            = 10 * 60 * 1000
+/* The GHL window matches the dialer one, and always should: judging a rep
+   on one clock while excusing them on a stricter one is what produced the
+   early round of wrong nudges. Both moved 10 -> 15 minutes together. */
+const RECENT_GHL_CALL_MS = 15 * 60 * 1000
+const IDLE_MS            = 15 * 60 * 1000
 const LOCATION_ID        = 'AGAoUCwWTwc4Bqslwt9r'
 
 /* Statuses that mean the call is over. Anything else — `ringing`, or a

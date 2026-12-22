@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { readFloor } from '@/app/dialer/_lib/floor-watch'
-import { nudgeText, postAsEmily } from '@/app/dialer/_lib/emily'
+import { nudgeText, postAsEmily, inQuietHours } from '@/app/dialer/_lib/emily'
 
 /* Emily's round.
 
@@ -31,6 +31,13 @@ export async function GET(req: NextRequest) {
 
   const sb  = db()
   const now = Date.now()
+
+  /* Checked before anything is read. The GHL sweep is the expensive part
+     of this route and there is nothing to do with the answer at 3am. */
+  if (inQuietHours(now) && !dryRun) {
+    return NextResponse.json({ ok: true, skipped: 'quiet hours (12:30am-9am ET)' })
+  }
+
   const { reps, ghlAvailable } = await readFloor(now)
 
   /* GHL down means nobody can be excused by a call we cannot see. Checking

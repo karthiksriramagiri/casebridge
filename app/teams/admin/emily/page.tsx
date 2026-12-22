@@ -190,7 +190,8 @@ export default function EmilyPage() {
               {d.recent.length === 0 ? (
                 <p className="px-4 py-6 text-center text-sm text-muted-foreground">
                   Nothing yet. She posts only when a monitored rep is clocked in, silent on the
-                  dialer for 10 minutes, not on a GHL call, and has not finished one in the last 10.
+                  dialer for 15 minutes, not on a GHL call, and has not finished one in the last 15 —
+                  and never between 12:30am and 9am Eastern.
                 </p>
               ) : (
                 <div className="divide-y divide-border">
