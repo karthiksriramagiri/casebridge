@@ -16,7 +16,7 @@ function baseUrl() {
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
-  const { phone, contactId, contactName, identity, firm, campaign, campaignId, queueId } = body
+  const { phone, contactId, contactName, identity, firm, campaign, campaignId, queueId, numberPool } = body
 
   if (!phone || !identity) {
     return NextResponse.json({ error: 'phone and identity required' }, { status: 400 })
@@ -48,7 +48,15 @@ export async function POST(req: NextRequest) {
       leadState?.assigned_caller_id ?? null,
       pool,
       firm ?? null,
+      { numberPool: numberPool ?? null },
     )
+  }
+  /* A dial from a board with its own numbers but no contact id would fall
+     through to the shared default, which is the one outcome the reservation
+     exists to prevent. Resolve it from the pool alone. */
+  else if (numberPool) {
+    callerIdUsed = selectCallerId(phone, null, null, await getNumberPool(), firm ?? null,
+      { numberPool })
   }
 
   // Embed contact/rep info in the status callback URL — participant callbacks

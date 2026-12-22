@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   BarChart3, Megaphone, FileSignature, LayoutGrid, LogOut, MessageSquare,
-  Phone, PhoneIncoming, PhoneOff, ListOrdered, Users, CalendarClock,
+  Phone, PhoneIncoming, PhoneOff, ListOrdered, Users, CalendarClock, Sunrise,
   type LucideIcon,
 } from 'lucide-react'
 import { useAuth } from '../../_context/auth'
@@ -39,6 +39,7 @@ const GROUPS: Group[] = [
     label: 'Call',
     items: [
       { href: '/dialer/agent', label: 'My Phone', icon: Phone },
+      { href: '/dialer/todays-leads', label: "Today's Leads", icon: Sunrise },
       { href: '/dialer/inbound', label: 'Inbound Calls', icon: PhoneIncoming },
       { href: '/dialer/callbacks', label: 'Callbacks', icon: CalendarClock },
     ],

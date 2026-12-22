@@ -8,7 +8,17 @@ export interface PoolNumber {
   areaCode:    string   // 3-digit area code
   state:       string | null  // 2-letter US state abbreviation
   firm:        string | null  // firm slug from dialer_number_firms
+  pool:        string | null  // reserved pool from dialer_number_pools, if any
 }
+
+/* Numbers reserved to the Today's Leads tab.
+
+   Dedication runs both ways, which is the whole point of it: the tab dials
+   only from these, and general rotation never touches them. Mixing the two
+   would blend a brand-new lead's first dial in with the main queue's
+   twenty-first attempt on a three-week-old one, and neither number's
+   answer rate would mean anything afterwards. */
+export const TODAYS_LEADS_POOL = 'todays-leads'
 
 // ── In-memory cache (15-min TTL) ───────────────────────────────────────────
 let cachedPool: PoolNumber[] = []
@@ -23,9 +33,10 @@ export async function getNumberPool(): Promise<PoolNumber[]> {
       process.env.TWILIO_ACCOUNT_SID!,
       process.env.TWILIO_AUTH_TOKEN!,
     )
-    const [numbers, firmMap] = await Promise.all([
+    const [numbers, firmMap, poolMap] = await Promise.all([
       client.incomingPhoneNumbers.list({ limit: 1000 }),
       loadFirmAssignments(),
+      loadPoolAssignments(),
     ])
 
     cachedPool = numbers
@@ -37,12 +48,14 @@ export async function getNumberPool(): Promise<PoolNumber[]> {
           areaCode:    ac ?? '',
           state:       ac ? (AREA_CODE_STATE[ac] ?? null) : null,
           firm:        firmMap[n.phoneNumber] ?? null,
+          pool:        poolMap[n.phoneNumber] ?? null,
         }
       })
       .filter(n => n.areaCode !== '')
 
     cacheExpiry = Date.now() + CACHE_TTL_MS
-    console.log(`[number-pool] cached ${cachedPool.length} numbers (${Object.keys(firmMap).length} firm-assigned)`)
+    console.log(`[number-pool] cached ${cachedPool.length} numbers ` +
+      `(${Object.keys(firmMap).length} firm-assigned, ${Object.keys(poolMap).length} pool-reserved)`)
   } catch (err) {
     console.error('[number-pool] failed to fetch from Twilio', err)
     // Return stale cache if available, empty otherwise
@@ -69,6 +82,33 @@ async function loadFirmAssignments(): Promise<Record<string, string>> {
   }
 }
 
+/* Pool reservations. Missing table is not an error: until the migration is
+   run nothing is reserved, which is exactly the behaviour that existed
+   before this feature. */
+async function loadPoolAssignments(): Promise<Record<string, string>> {
+  try {
+    const db = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    )
+    const { data, error } = await db.from('dialer_number_pools').select('phone_number, pool')
+    if (error) {
+      console.warn('[number-pool] dialer_number_pools unavailable (%s) — no numbers reserved', error.code)
+      return {}
+    }
+    const map: Record<string, string> = {}
+    for (const row of (data || [])) map[row.phone_number] = row.pool
+    return map
+  } catch {
+    return {}
+  }
+}
+
+/** How many numbers are reserved to a pool. Lets a caller warn before dialling. */
+export function poolSize(pool: PoolNumber[], name: string): number {
+  return pool.filter(n => n.pool === name).length
+}
+
 // ── Caller ID selection (pure function) ────────────────────────────────────
 export function selectCallerId(
   leadPhone: string,
@@ -76,13 +116,32 @@ export function selectCallerId(
   assignedCallerId: string | null,
   pool: PoolNumber[],
   firm?: string | null,
+  opts?: { numberPool?: string | null },
 ): string {
   const fallback = process.env.TWILIO_CALLER_ID || '+12137344168'
+  const reserved = opts?.numberPool ?? null
+
+  /* A reserved pool overrides everything below it, including the lead's
+     persistent number. The persistent number comes from the main rotation,
+     so honouring it here would put a main-queue number on a Today's Leads
+     dial and quietly undo the separation this exists for. Area-code and
+     state preference still apply, just within the reserved set. */
+  if (reserved) {
+    const mine = pool.filter(n => n.pool === reserved)
+    if (mine.length === 0) {
+      console.warn('[number-pool] no numbers reserved to %s — using fallback caller ID', reserved)
+      return fallback
+    }
+    return bestMatch(leadPhone, mine)
+  }
 
   // Rule 1: Reuse the persistent number if one is assigned (set on answer or NR)
   if (assignedCallerId) {
     return assignedCallerId
   }
+
+  /* General rotation never uses a reserved number. */
+  pool = pool.filter(n => !n.pool)
 
   // Firm-scoped pool: only use numbers assigned to this firm
   // If no numbers are assigned to the firm, fall back to unassigned numbers
@@ -131,8 +190,30 @@ export function selectCallerId(
   return firmPool[Math.floor(Math.random() * firmPool.length)].phoneNumber
 }
 
+/* Closest number to the lead: same area code, else same state, else any.
+   Extracted so the reserved-pool branch gets the same locality preference
+   the firm branch has always had. */
+function bestMatch(leadPhone: string, candidates: PoolNumber[]): string {
+  const pick = (xs: PoolNumber[]) => xs[Math.floor(Math.random() * xs.length)].phoneNumber
+  const ac = extractAreaCode(leadPhone)
+  if (!ac) return pick(candidates)
+
+  const exact = candidates.filter(n => n.areaCode === ac)
+  if (exact.length > 0) return pick(exact)
+
+  const state = AREA_CODE_STATE[ac] ?? null
+  if (state) {
+    const sameState = candidates.filter(n => n.state === state)
+    if (sameState.length > 0) return pick(sameState)
+  }
+  return pick(candidates)
+}
+
 // ── Assign a random persistent number for NR leads ─────────────────────────
 export function assignRandomCallerId(pool: PoolNumber[]): string | null {
-  if (pool.length === 0) return null
-  return pool[Math.floor(Math.random() * pool.length)].phoneNumber
+  /* Reserved numbers are excluded here too — this feeds the burst dialler,
+     which is part of the general rotation. */
+  const general = pool.filter(n => !n.pool)
+  if (general.length === 0) return null
+  return general[Math.floor(Math.random() * general.length)].phoneNumber
 }

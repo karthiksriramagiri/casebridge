@@ -3,6 +3,17 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { CallState, Lead } from '../_types'
 
+/* What a page knows about a dial that the context does not. `numberPool`
+   names a reserved set of caller IDs — the Today's Leads board has its own
+   and must never dial from the shared rotation. */
+export interface CallMeta {
+  firm?:       string
+  campaign?:   string
+  campaignId?: string
+  queueId?:    string
+  numberPool?: string
+}
+
 interface CallContextValue {
   deviceReady:    boolean
   deviceError:    string | null
@@ -14,7 +25,7 @@ interface CallContextValue {
   customerCallSid: string | null
   identity:       string
   setIdentity:    (id: string) => void
-  placeCall:      (lead: Lead, meta?: { firm?: string; campaign?: string; campaignId?: string; queueId?: string }) => Promise<void>
+  placeCall:      (lead: Lead, meta?: CallMeta) => Promise<void>
   answerInbound:  (confName: string, lead: Lead) => Promise<void>
   joinConference: (confName: string, mode: 'listen' | 'whisper' | 'barge', coachSid?: string) => Promise<void>
   hangUp:         () => void
@@ -105,7 +116,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setCallState('wrapup')
   }
 
-  const placeCall = useCallback(async (lead: Lead, meta?: { firm?: string; campaign?: string; campaignId?: string; queueId?: string }) => {
+  const placeCall = useCallback(async (lead: Lead, meta?: CallMeta) => {
     if (!deviceRef.current || !deviceReady) return
     setCurrentLead(lead)
     setCallState('ringing')
@@ -126,6 +137,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           campaign:    meta?.campaign,
           campaignId:  meta?.campaignId,
           queueId:     meta?.queueId,
+          numberPool:  meta?.numberPool,
         }),
       })
       if (!res.ok) {
