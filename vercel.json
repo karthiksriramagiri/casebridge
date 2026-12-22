@@ -31,6 +31,14 @@
     {
       "path": "/api/cron/mia-reminder",
       "schedule": "0 * * * *"
+    },
+    {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/floor-watch"
+    },
+    {
+      "schedule": "* * * * *",
+      "path": "/api/cron/emily-reminders"
     }
   ]
 }

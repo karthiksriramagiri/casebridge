@@ -85,6 +85,7 @@ const ADMIN_GROUPS: Group[] = [
       { href: '/teams/admin/commissions', label: 'Commissions', icon: BadgeDollarSign },
       { href: '/teams/admin/paychecks', label: 'Paychecks', icon: Wallet },
       { href: '/teams/admin/replacements', label: 'Replacements', icon: Repeat },
+      { href: '/teams/admin/emily', label: 'Emily', icon: Mic },
     ],
   },
   {

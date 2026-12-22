@@ -1,0 +1,42 @@
+# Paste this into Slack → Create New App → "Paste a manifest".
+#
+# Deliberately has no event_subscriptions block. Slack verifies a Request URL
+# the moment it is saved by POSTing a challenge to it, so naming a URL that is
+# not deployed yet makes app creation fail. The endpoint ships first, then the
+# URL is added under Event Subscriptions.
+display_information:
+  name: Emily
+  description: Watches the dialer floor and answers questions about rep activity.
+  background_color: "#2d3748"
+
+features:
+  bot_user:
+    display_name: Emily
+    # Always shown as online; presence is meaningless for a bot that only
+    # wakes on an event or a cron.
+    always_online: true
+
+oauth_config:
+  scopes:
+    bot:
+      # Hear an @Emily mention anywhere it is invited.
+      - app_mentions:read
+      # Post nudges, and reply inside its own threads.
+      - chat:write
+      # Read messages in channels it belongs to. This is what lets a plain
+      # reply in a thread reach the agent without tagging it every time —
+      # and it is the broadest grant here, which is why this app is separate
+      # from the one already handling lead sightings.
+      - channels:history
+      # Resolve a rep's Slack user id so the agent can tag the person rather
+      # than typing their name as text.
+      - users:read
+      - users:read.email
+      # Resolve a channel by name rather than hard-coding an id, and confirm
+      # she is actually a member before trying to post into it.
+      - channels:read
+
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
