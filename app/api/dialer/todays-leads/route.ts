@@ -73,12 +73,16 @@ export async function GET(req: NextRequest) {
      board does not quietly duplicate work the queue is already doing. */
   const today = new Date(now).toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
   const held = ids.length === 0 ? [] : (await sb.from('dialer_attempts')
-    .select('contact_id, buffered_for, status')
+    .select('id, contact_id, buffered_for, status')
     .eq('plan_date', today)
     .eq('status', 'buffered')
     .in('contact_id', ids)
   ).data ?? []
-  const queued = new Map(held.map((h: any) => [String(h.contact_id), String(h.buffered_for ?? '')]))
+  const queued   = new Map(held.map((h: any) => [String(h.contact_id), String(h.buffered_for ?? '')]))
+  /* The attempt id, so a disposition taken here can go through the queue
+     engine rather than beside it. Without it the lead stays buffered and
+     the queue hands it to somebody else after it has already been worked. */
+  const attempts = new Map(held.map((h: any) => [String(h.contact_id), String(h.id)]))
 
   /* A dialer call wins when both exist: it is the more precise signal and
      names the rep by their dialer identity, which is what the board shows
@@ -107,6 +111,7 @@ export async function GET(req: NextRequest) {
       liveSince: live.get(l.contactId)?.since ?? null,
       lastCall: last.get(l.contactId) ?? null,
       queuedFor: queued.get(l.contactId) || null,
+      attemptId: attempts.get(l.contactId) || null,
     })),
   })
 }

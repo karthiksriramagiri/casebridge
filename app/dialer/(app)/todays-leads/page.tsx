@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Phone, RefreshCw, Loader2, Play, Square } from 'lucide-react'
+import { DISPOSITIONS, type Disposition } from '../../_types'
 import { useAuth } from '../../_context/auth'
 import { useCall } from '../../_context/call'
 
@@ -33,6 +34,7 @@ interface Lead {
   liveSince: string | null
   lastCall: { rep: string; at: string; disposition: string | null; duration: number | null } | null
   queuedFor: string | null
+  attemptId: string | null
 }
 
 interface Board {
@@ -72,8 +74,8 @@ function ago(iso: string) {
 }
 
 export default function TodaysLeadsPage() {
-  const { name } = useAuth()
-  const { placeCall, callState, deviceReady } = useCall()
+  const { name, identity } = useAuth()
+  const { placeCall, callState, deviceReady, currentLead, callDuration, setCallState, setCurrentLead } = useCall()
   const [day, setDay] = useState(0)
   const [board, setBoard] = useState<Board | null>(null)
   const [loading, setLoading] = useState(true)
@@ -94,10 +96,20 @@ export default function TodaysLeadsPage() {
   const dialAt     = useRef(0)
   const quickFails = useRef(0)
 
+  /* The lead whose call just ended, held so the wrap-up panel can name it
+     and the disposition can be attributed after the call context has let
+     go of it. */
+  const [wrapLead, setWrapLead] = useState<Lead | null>(null)
+  const [picked,   setPicked]   = useState<Disposition | null>(null)
+  const [callbackAt, setCallbackAt] = useState('')
+  const [reason,   setReason]   = useState('')
+  const [saving,   setSaving]   = useState(false)
+
   /* A render-visible copy of what the loop has dialled. The ref is what the
      loop reads; a ref alone never re-renders, so the counter and the row
      numbering would sit frozen until the next poll happened to repaint. */
   const [dialed, setDialed] = useState<string[]>([])
+  const lastDialed = useRef<Lead | null>(null)
 
   const load = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true)
@@ -136,6 +148,59 @@ export default function TodaysLeadsPage() {
 
   const busy = callState !== 'idle'
 
+  /* A finished call lands in 'wrapup', not 'idle'.
+
+     This is what stalled the first version of the loop: it watched for a
+     return to 'idle', which only happens once a disposition has been
+     recorded — and that used to be possible only on the agent page, so the
+     board sat at "1 of 7 dialled" behind a call bar asking for a wrap-up
+     on another screen. The panel below is that step, moved here. */
+  useEffect(() => {
+    if (callState === 'wrapup') {
+      setWrapLead(lastDialed.current)
+      setPicked(null); setCallbackAt(''); setReason('')
+    }
+  }, [callState])
+
+  /* Record the outcome and release the call.
+
+     Setting callState back to 'idle' is what lets the run continue — the
+     advance effect is watching for exactly that transition — so it happens
+     whether the save succeeded or not. A disposition that failed to record
+     is worth a message; it is not worth stranding the rep in a wrap-up they
+     cannot leave. */
+  async function saveDisposition(d: Disposition, skip = false) {
+    const l = wrapLead
+    setSaving(true)
+    try {
+      if (!skip && l) {
+        const res = await fetch('/api/dialer/todays-leads/disposition', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contactId:    l.contactId,
+            disposition:  d.label,
+            repIdentity:  identity,
+            callDuration: callDuration,
+            attemptId:    l.attemptId,
+            firm:         l.firm,
+            callbackAt:   d.category === 'CALLBACK' && callbackAt
+              ? new Date(callbackAt).toISOString() : undefined,
+            nqReason:     d.requiresReason ? (reason.trim() || undefined) : undefined,
+          }),
+        })
+        if (!res.ok) throw new Error((await res.json()).error || 'Could not save')
+      }
+    } catch (e) {
+      setNote(`Disposition not saved: ${(e as Error).message}`)
+    }
+    setSaving(false)
+    setWrapLead(null); setPicked(null); setCallbackAt(''); setReason('')
+    setCurrentLead(null)
+    setCallState('idle')
+    load(false)
+  }
+
   /* The next row worth dialling.
 
      Skips what this run has already dialled, and anything somebody else is
@@ -167,6 +232,7 @@ export default function TodaysLeadsPage() {
 
     dialedRef.current.add(l.contactId)
     setDialed([...dialedRef.current])
+    lastDialed.current = l
     setNote('')
     dialAt.current = Date.now()
     await dial(l)
@@ -217,6 +283,7 @@ export default function TodaysLeadsPage() {
 
   async function dial(l: Lead) {
     if (busy || !deviceReady) return
+    lastDialed.current = l
     await placeCall(
       {
         id: l.contactId, contactId: l.contactId, name: l.name, phone: l.phone,
@@ -294,6 +361,83 @@ export default function TodaysLeadsPage() {
           </span>
         )}
       </div>
+
+      {wrapLead && (
+        <div className="mb-4 rounded-xl border border-accent/40 bg-accent/5 px-4 py-3">
+          <div className="flex items-center gap-2 mb-2.5">
+            <p className="text-sm font-semibold text-foreground">
+              Wrap up · {wrapLead.name}
+            </p>
+            <span className="text-[11px] text-muted-foreground">
+              {Math.floor(callDuration / 60)}:{String(callDuration % 60).padStart(2, '0')}
+            </span>
+            <button
+              onClick={() => saveDisposition(DISPOSITIONS[0], true)}
+              disabled={saving}
+              className="ml-auto text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+            >
+              Skip
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {DISPOSITIONS.filter(d => d.label !== 'MIA Reconnected').map(d => (
+              <button
+                key={d.id}
+                onClick={() => {
+                  setPicked(d)
+                  /* The two that need a detail stay for it; the rest save
+                     on the press, which is the whole point of putting this
+                     on the board instead of on a form. */
+                  if (d.category !== 'CALLBACK' && !d.requiresReason) saveDisposition(d)
+                }}
+                disabled={saving}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium text-white transition-opacity
+                            ${d.color} ${picked?.id === d.id ? 'opacity-100 ring-2 ring-foreground/40' : 'opacity-85 hover:opacity-100'}
+                            disabled:opacity-40`}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+
+          {picked?.category === 'CALLBACK' && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <input
+                type="datetime-local"
+                value={callbackAt}
+                onChange={e => setCallbackAt(e.target.value)}
+                className="rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+              />
+              <button
+                onClick={() => saveDisposition(picked)}
+                disabled={saving || !callbackAt}
+                className="rounded-md bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-foreground disabled:opacity-40"
+              >
+                Save &amp; next
+              </button>
+            </div>
+          )}
+
+          {picked?.requiresReason && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <input
+                value={reason}
+                onChange={e => setReason(e.target.value)}
+                placeholder="Why not qualified?"
+                className="flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+              />
+              <button
+                onClick={() => saveDisposition(picked)}
+                disabled={saving || !reason.trim()}
+                className="rounded-md bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-foreground disabled:opacity-40"
+              >
+                Save &amp; next
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {(running || note) && (
         <div className="mb-3 flex items-center gap-2 text-xs">
