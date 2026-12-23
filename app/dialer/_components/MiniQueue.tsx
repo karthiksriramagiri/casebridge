@@ -10,6 +10,7 @@ interface Props {
   repIdentity:    string
   disabled:       boolean
   onCall:         (lead: QueueLead) => void
+  onCallAll?:     () => void
   onSelect?:      (lead: QueueLead) => void
   refreshKey?:    number
   activeQueueId?: string | null
@@ -133,7 +134,7 @@ function LeadRow({ lead, position, repIdentity, selected, onClick, onRemove }: {
   )
 }
 
-export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey, activeQueueId, selectedId }: Props) {
+export function MiniQueue({ repIdentity, disabled, onCall, onCallAll, onSelect, refreshKey, activeQueueId, selectedId }: Props) {
   const [leads,   setLeads]   = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const dbRef = useRef<ReturnType<typeof createClient> | null>(null)
@@ -187,6 +188,14 @@ export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey,
         attempts_total:   item.attempts_total,
         is_carryover:     item.is_carryover,
         status:           item.status,
+        /* What reasonLine()/rankLabel() need to say New lead vs. past 30
+           days vs. within 12 months instead of defaulting every row to
+           "No arrival date" — the API already sends these, this just
+           wasn't copying them into the row the UI actually reads. */
+        lead_created_at:  item.lead_created_at,
+        accident_band:    item.accident_band,
+        due_from:         item.due_from,
+        due_until:        item.due_until,
       })))
     } catch (e) {
       console.error('[MiniQueue] fetch error', e)
@@ -258,13 +267,27 @@ export function MiniQueue({ repIdentity, disabled, onCall, onSelect, refreshKey,
       </div>
 
       {/* Call Next */}
-      <div className="px-4 py-3 border-b border-border">
+      <div className="px-4 pt-3 pb-2 border-b border-border space-y-1.5">
         <button
           onClick={() => next && !disabled && onCall(next as QueueLead)}
           disabled={!next || disabled}
           className="w-full rounded-lg bg-success py-2 text-sm font-semibold text-white transition-colors hover:bg-success disabled:cursor-not-allowed disabled:opacity-40">
           {next ? 'Call Next' : 'Queue empty'}
         </button>
+
+        {/* Dials every lead in the buffer at once and bridges whichever one
+            answers first — a faster way to work the same list, not a
+            different list. Only worth showing when there is more than one
+            to gain from calling together. */}
+        {onCallAll && ordered.length > 1 && (
+          <button
+            onClick={() => !disabled && onCallAll()}
+            disabled={disabled}
+            title="Dial every lead in your queue at once; the first to answer is bridged to you"
+            className="w-full rounded-lg border border-accent py-1.5 text-xs font-semibold text-accent-foreground bg-accent/60 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40">
+            Call all {ordered.length} at once
+          </button>
+        )}
       </div>
 
       {/* Queue list */}

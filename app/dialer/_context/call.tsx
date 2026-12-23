@@ -27,6 +27,8 @@ interface CallContextValue {
   identity:       string
   setIdentity:    (id: string) => void
   placeCall:      (lead: Lead, meta?: CallMeta) => Promise<void>
+  callAll:        () => Promise<{ burstId: string } | null>
+  rejoin:         (confName: string) => Promise<boolean>
   answerInbound:  (confName: string, lead: Lead) => Promise<void>
   joinConference: (confName: string, mode: 'listen' | 'whisper' | 'barge', coachSid?: string) => Promise<void>
   hangUp:         () => void
@@ -55,6 +57,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const timerRef     = useRef<ReturnType<typeof setInterval> | null>(null)
   const initStarted  = useRef(false)
   const identityRef  = useRef(identity)
+  const currentLeadRef = useRef<Lead | null>(null)
+  useEffect(() => { currentLeadRef.current = currentLead }, [currentLead])
 
   useEffect(() => {
     if (initStarted.current) return
@@ -114,7 +118,14 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   function handleCallEnd() {
     callRef.current = null
     setMuted(false)
-    setCallState('wrapup')
+    /* A "call all" leg that nobody ever opened has no lead to disposition
+       — going to 'wrapup' would show a disposition screen for nothing and
+       strand the rep there, since the modal only renders when there is a
+       lead. Read from a ref, not the closed-over `currentLead`: this
+       handler is attached once when the call is set up, but a burst can
+       set the lead afterward (once the rep opens a lane), well after this
+       closure was created. */
+    setCallState(currentLeadRef.current ? 'wrapup' : 'idle')
   }
 
   const placeCall = useCallback(async (lead: Lead, meta?: CallMeta) => {
@@ -169,6 +180,84 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setCurrentLead(null)
     }
   }, [deviceReady, identity]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Dial up to 5 leads from the rep's buffer at once; the first human to
+     answer is bridged in. The rep has to be parked in a conference before
+     any lead is dialled — there is nowhere for a winning leg to be
+     redirected to otherwise — so this creates that conference itself
+     rather than requiring an existing call, unlike burst/start's own
+     guard which still applies to anyone hitting that route directly. */
+  const callAll = useCallback(async (): Promise<{ burstId: string } | null> => {
+    if (!deviceRef.current || !deviceReady) return null
+    setCurrentLead(null)
+    setCallState('ringing')
+    setCallerIdUsed(null)
+    setCustomerCallSid(null)
+
+    try {
+      const parkRes = await fetch('/api/dialer/call/park', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identity }),
+      })
+      const parkData = await parkRes.json()
+      if (!parkRes.ok || !parkData.confName) throw new Error(parkData.error || 'Could not open a line')
+
+      const call = await deviceRef.current.connect({
+        params: { ConferenceName: parkData.confName, Mode: 'rep' },
+      })
+      callRef.current = call
+      call.on('ringing',    () => setCallState('ringing'))
+      call.on('accept',     () => setCallState('connected'))
+      call.on('disconnect', handleCallEnd)
+      call.on('cancel',     handleCallEnd)
+      call.on('error',      (err: any) => { setDeviceError(err.message); handleCallEnd() })
+
+      const burstRes = await fetch('/api/dialer/burst/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identity, lines: 5, conferenceName: parkData.confName }),
+      })
+      const burstData = await burstRes.json()
+      if (!burstRes.ok || !burstData.burstId) throw new Error(burstData.error || 'Could not start calling')
+
+      return { burstId: burstData.burstId }
+    } catch (err) {
+      setDeviceError(String(err))
+      callRef.current?.disconnect()
+      setCallState('idle')
+      setCurrentLead(null)
+      return null
+    }
+  }, [deviceReady, identity]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Get the rep's browser leg back into a conference that already exists
+     server-side — a refreshed tab, or one reopened after a crash. The
+     Twilio Device and its Call object only ever lived in this component's
+     refs, so a reload drops them with nothing server-side told to care:
+     the conference the old leg was holding open (via endConferenceOnExit
+     on the rep leg) just keeps running, or ends, independent of whether
+     anyone is still looking at a screen for it. This is the one way back
+     in. Returns whether it actually reconnected. */
+  const rejoin = useCallback(async (confName: string): Promise<boolean> => {
+    if (!deviceRef.current || !deviceReady) return false
+    try {
+      const call = await deviceRef.current.connect({
+        params: { ConferenceName: confName, Mode: 'rep' },
+      })
+      callRef.current = call
+      call.on('ringing',    () => setCallState('ringing'))
+      call.on('accept',     () => setCallState('connected'))
+      call.on('disconnect', handleCallEnd)
+      call.on('cancel',     handleCallEnd)
+      call.on('error',      (err: any) => { setDeviceError(err.message); handleCallEnd() })
+      setCallState('connected')
+      return true
+    } catch (err) {
+      setDeviceError(String(err))
+      return false
+    }
+  }, [deviceReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Rep answers an inbound call by joining its conference
   const answerInbound = useCallback(async (confName: string, lead: Lead) => {
@@ -235,7 +324,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   return (
     <CallContext.Provider value={{
       deviceReady, deviceError, callState, currentLead, callDuration, muted, callerIdUsed, customerCallSid,
-      identity, setIdentity, placeCall, answerInbound, joinConference, hangUp, toggleMute, sendDtmf,
+      identity, setIdentity, placeCall, callAll, rejoin, answerInbound, joinConference, hangUp, toggleMute, sendDtmf,
       setCurrentLead, setCallState,
     }}>
       {children}

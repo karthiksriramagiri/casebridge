@@ -72,6 +72,27 @@ export async function POST(req: NextRequest) {
     }).eq('call_sid', session.customer_call_sid)
   }
 
+  /* Any lines still ringing from a "call all at once" that the rep gave up
+     on. Those legs are independent Calls, not conference participants, so
+     ending the conference above never touches them — left alone they would
+     keep ringing the lead after the rep has already hung up. */
+  const { data: burst } = await db.from('dialer_bursts')
+    .select('id').eq('rep_identity', identity).is('winner_call_sid', null)
+    .neq('status', 'done').order('created_at', { ascending: false }).limit(1).maybeSingle()
+  if (burst) {
+    const { data: openLegs } = await db.from('dialer_burst_legs')
+      .select('call_sid').eq('burst_id', burst.id).in('outcome', ['pending', 'answered'])
+    await Promise.all((openLegs ?? []).map(async l => {
+      if (!l.call_sid) return
+      await client.calls(l.call_sid).update({ status: 'completed' }).catch(() => {})
+    }))
+    await db.from('dialer_burst_legs')
+      .update({ outcome: 'canceled', resolved_at: new Date().toISOString() })
+      .eq('burst_id', burst.id).in('outcome', ['pending', 'answered'])
+    await db.from('dialer_bursts')
+      .update({ status: 'done', ended_at: new Date().toISOString() }).eq('id', burst.id)
+  }
+
   // Clear the active session — conference-end webhook will also try this but that's fine
   await db.from('dialer_active_sessions')
     .delete()

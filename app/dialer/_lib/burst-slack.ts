@@ -16,11 +16,14 @@ export interface OverflowAlert {
   contactName: string | null
   phone:       string | null
   firm:        string | null
-  /** The rep whose burst it was — already busy with the winning leg. */
+  /** The rep whose burst it was. */
   dialedBy:    string
   /** Who picked it up instead, when a free seat was found. */
   routedTo:    string | null
   burstId:     string
+  /** Why nobody took the call: a second human while another lane was
+      already open, or the rep simply never opened this lane in time. */
+  reason?:     'second_human' | 'timeout'
 }
 
 /** Fire-and-forget: a Slack outage must never hold up a live call. */
@@ -34,8 +37,11 @@ export function alertOverflow(a: OverflowAlert): void {
   const took = a.routedTo
     ? `picked up by *${a.routedTo}*`
     : '*nobody was free — this call was abandoned*'
+  const cause = a.reason === 'timeout'
+    ? `answered ${a.dialedBy}'s call-all and wasn't opened in time`
+    : `answered ${a.dialedBy}'s call-all at the same time as another lead`
 
-  const text = `:telephone_receiver: Two leads answered ${a.dialedBy}'s burst at once — ${who} ${took}`
+  const text = `:telephone_receiver: ${who} ${cause} — ${took}`
 
   const body = {
     text,

@@ -6,7 +6,7 @@ import { useCall } from '../../_context/call'
 import { useAuth } from '../../_context/auth'
 import { StatusPill } from '../../_components/StatusPill'
 import { MiniQueue } from '../../_components/MiniQueue'
-import { BurstPanel } from '../../_components/BurstPanel'
+import { BurstPanel, type OpenedLead } from '../../_components/BurstPanel'
 import { OverflowBanner } from '../../_components/OverflowBanner'
 import { LeadSearch, type LeadHit } from '../../_components/ui/lead-search'
 import { DISPOSITIONS, type RepStatus, type Disposition, type Lead, type QueueLead } from '../../_types'
@@ -627,6 +627,8 @@ export default function AgentPage() {
     currentLead, setCurrentLead, callDuration,
     muted, toggleMute, hangUp, sendDtmf, callerIdUsed, customerCallSid,
     placeCall: ctxPlaceCall,
+    callAll: ctxCallAll,
+    rejoin: ctxRejoin,
     identity, setIdentity,
   } = useCall()
 
@@ -636,6 +638,31 @@ export default function AgentPage() {
   useEffect(() => {
     if (authIdentity) setIdentity(authIdentity)
   }, [authIdentity]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Rebuild "I am on a call" after a refresh or a reopened tab. The Twilio
+     Device and its Call object live only in CallContext's refs, so a
+     reload drops the rep's own leg with nothing server-side told to care
+     — a lead already bridged, or still waiting on hold for the rep to
+     open them, just sits there with the rep gone. This is the one chance
+     to get back in before the rep assumes nothing is happening and the
+     conference times out on its own. */
+  const reconnectAttempted = useRef(false)
+  useEffect(() => {
+    if (!deviceReady || !authIdentity || reconnectAttempted.current) return
+    reconnectAttempted.current = true
+    ;(async () => {
+      try {
+        const res = await fetch(`/api/dialer/call/active?identity=${encodeURIComponent(authIdentity)}`)
+        const data = await res.json()
+        const active = data.active
+        if (!active?.confName) return
+        const ok = await ctxRejoin(active.confName)
+        if (!ok) return
+        if (active.burstId) setActiveBurstId(active.burstId)
+        if (active.lead) handleBurstOpened(active.lead)
+      } catch { /* nothing to rejoin, or the rejoin failed — stay idle */ }
+    })()
+  }, [deviceReady, authIdentity]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [status,          setStatus]          = useState<RepStatus>('OFFLINE')
   const [held,            setHeld]            = useState(false)
@@ -672,6 +699,19 @@ export default function AgentPage() {
 
   // Track current queue item for disposition reporting (reps only)
   const currentQueueLead = useRef<QueueLead | null>(null)
+  // Whether the idle→idle transition that just happened belongs to a
+  // "call all" loop (and should pull the next 5) or a single call (which
+  // shouldn't retrigger it).
+  const callAllActive = useRef(false)
+  /* Which burst BurstPanel should poll. Passed explicitly rather than
+     having the panel guess "whichever burst is newest for this identity" —
+     that guess raced the new burst's own creation: callState flips to
+     'ringing' synchronously when the button is clicked, but park + burst/
+     start are still in flight, so the panel's first poll could land before
+     the new row existed and find the previous (fully resolved) burst
+     instead — which looks "nothing live," so the panel never polled again
+     and sat frozen on stale data from several batches ago. */
+  const [activeBurstId, setActiveBurstId] = useState<string | null>(null)
   const prevCallState    = useRef(callState)
 
   // Sync status with device ready
@@ -739,7 +779,18 @@ export default function AgentPage() {
     }
     if (callState === 'connected') setStatus('ON_CALL')
     if (callState === 'ringing')   { setStatus('ON_CALL'); setAnsweredBy(null) }
-    if (callState === 'idle')      setAnsweredBy(null)
+    /* A "call all" given up on with nobody ever opened goes straight from
+       connected/ringing to idle — there is no lead to disposition, so
+       handleDisposition's setStatus('READY') never runs. Without this the
+       rep is stuck reading "On call" with nothing actually happening. */
+    if (callState === 'idle') { setAnsweredBy(null); setStatus(s => s === 'READY' || s === 'PAUSED' ? s : 'READY') }
+    /* The loop: a call-all batch just fully wound down (opened lead
+       dispositioned, or nobody ever answered and handleBurstExhausted
+       gave up the park) — pull the next 5 unless the rep clicked Stop. */
+    if (callState === 'idle' && callAllActive.current && !autoDialStopped.current) {
+      const t = setTimeout(() => handleCallAll(), 1200)
+      return () => clearTimeout(t)
+    }
     prevCallState.current = callState
   }, [callState]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -782,6 +833,7 @@ export default function AgentPage() {
   async function handleQueueCall(ql: QueueLead) {
     if (!deviceReady || status !== 'READY') return
     autoDialStopped.current = false   // reset — auto-dial continues unless they click Stop
+    callAllActive.current = false
     setSelectedQueueLead(null)
     currentQueueLead.current = ql
     const lead: Lead = {
@@ -804,9 +856,63 @@ export default function AgentPage() {
     setQueueRefreshKey(k => k + 1)
   }
 
+  // Dial every lead in the buffer at once — the rep is parked in a
+  // conference and whoever answers first is bridged to them. Keeps going
+  // on its own: once this batch is fully resolved (someone was opened and
+  // the call ended, or nobody ever answered), the next 5 start — same
+  // "unless you click Stop" contract the single-call auto-dial already has.
+  async function handleCallAll() {
+    if (!deviceReady || status !== 'READY') return
+    callAllActive.current = true
+    autoDialStopped.current = false
+    setSelectedQueueLead(null)
+    currentQueueLead.current = null
+    setActiveBurstId(null)   // clear the old one before the new one exists
+    const result = await ctxCallAll()
+    setActiveBurstId(result?.burstId ?? null)
+  }
+
+  // Nobody in this batch ever got opened — give up the park and start the
+  // next batch rather than leaving the rep sitting on a dead line.
+  function handleBurstExhausted() {
+    if (!callAllActive.current) return
+    hangUp()
+  }
+
+  // The rep picked which answered lane to actually talk to.
+  function handleBurstOpened(lead: OpenedLead) {
+    setCurrentLead({
+      id:           lead.attemptId ?? lead.callSid ?? '',
+      name:         lead.name ?? lead.phone ?? 'Unknown',
+      phone:        lead.phone ?? '',
+      email:        '',
+      company:      '',
+      source:       lead.firm ?? '',
+      tags:         [],
+      lastActivity: new Date().toISOString(),
+      contactId:    lead.contactId ?? '',
+    })
+    currentQueueLead.current = lead.attemptId ? {
+      queueId:          lead.attemptId,
+      contactId:        lead.contactId ?? '',
+      name:             lead.name ?? lead.phone ?? 'Unknown',
+      phone:            lead.phone ?? '',
+      firm:             lead.firm ?? '',
+      stageName:        '',
+      timezone:         'America/Los_Angeles',
+      isCallback:       false,
+      callbackAt:       null,
+      callbackContext:  null,
+      ownerRepIdentity: null,
+      priority:         0,
+    } : null
+    setQueueRefreshKey(k => k + 1)
+  }
+
   // Admin lead call handler (no queue tracking)
   async function handleAdminCall(ghlLead: GHLLead, campaign: Campaign) {
     if (!deviceReady || status !== 'READY') return
+    callAllActive.current = false
     currentQueueLead.current = null
     const lead: Lead = {
       id:           ghlLead.id,
@@ -834,6 +940,7 @@ export default function AgentPage() {
      information arriving a different way. */
   async function handleSearchCall(hit: LeadHit) {
     if (!deviceReady || status !== 'READY') return
+    callAllActive.current = false
     currentQueueLead.current = null
     const lead: Lead = {
       id:           hit.contactId,
@@ -896,11 +1003,13 @@ export default function AgentPage() {
         }),
       }).catch(console.error).finally(() => {
         setQueueRefreshKey(k => k + 1)
-        if (!stop) setTimeout(() => autoDialNext(), 1500)
+        // A call-all loop re-triggers itself off the idle transition below —
+        // autoDialNext here as well would dial a 6th lead on top of the next 5.
+        if (!stop && !callAllActive.current) setTimeout(() => autoDialNext(), 1500)
       })
     } else {
       setQueueRefreshKey(k => k + 1)
-      if (!stop) setTimeout(() => autoDialNext(), 1500)
+      if (!stop && !callAllActive.current) setTimeout(() => autoDialNext(), 1500)
     }
   }
 
@@ -1052,6 +1161,7 @@ export default function AgentPage() {
                 repIdentity={authIdentity || identity}
                 disabled={callState !== 'idle' || !deviceReady || status !== 'READY'}
                 onCall={handleQueueCall}
+                onCallAll={handleCallAll}
                 onSelect={(ql) => setSelectedQueueLead(ql)}
                 selectedId={selectedQueueLead?.queueId ?? null}
                 refreshKey={queueRefreshKey}
@@ -1123,14 +1233,17 @@ export default function AgentPage() {
           </div>
         )}
 
-        {/* Burst dial, above the status card.
-
-            It lived in the left rail, which is 288px wide — the heading
-            wrapped to one word a line and the lane list had nowhere to go.
-            It belongs in the centre column with the phone, because that is
-            where a rep looks while a call is being set up. */}
+        {/* Live status for "Call all at once" (triggered from the queue
+            panel on the left). Renders nothing until a call-all is
+            running or has just finished. */}
         <div className="w-full max-w-sm">
-          <BurstPanel identity={authIdentity || identity} />
+          <BurstPanel
+            identity={authIdentity || identity}
+            active={callState !== 'idle'}
+            burstId={activeBurstId}
+            onOpened={handleBurstOpened}
+            onExhausted={handleBurstExhausted}
+          />
         </div>
 
         {/* Status bar */}
@@ -1162,6 +1275,27 @@ export default function AgentPage() {
                   ? isAdmin ? 'Ready — pick a lead from the left' : 'Ready — use the queue on the left'
                   : 'Initialising device…'}
               </p>
+            </div>
+          ) : !currentLead ? (
+            /* On a line but nobody specific yet — mid "call all at once",
+               parked and waiting for a lane to answer. Showing the normal
+               call screen here (a blank checklist, a ticking timer, no
+               name anywhere) reads as broken: there is nothing to check
+               off and no one to ask these questions of yet. */
+            <div className="flex flex-col items-center gap-3 py-10 px-6">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full border border-warning/40 bg-warning/10 text-warning animate-pulse">
+                <PhoneInIcon />
+              </div>
+              <p className="text-sm font-medium text-foreground">Calling your queue at once</p>
+              <p className="text-xs text-muted-foreground text-center max-w-[22rem]">
+                Watch the panel above — open whichever lead answers. Nothing is bridged to you until you click Open.
+              </p>
+              <button
+                onClick={() => { autoDialStopped.current = true; callAllActive.current = false; hangUp() }}
+                className="mt-1 rounded-md bg-destructive px-4 py-1.5 text-xs font-semibold text-white hover:bg-destructive/90"
+              >
+                Stop calling
+              </button>
             </div>
           ) : (
             <>

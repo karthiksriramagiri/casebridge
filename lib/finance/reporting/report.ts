@@ -107,11 +107,11 @@ function metricsFor(
 
    REMOVE an entry once the workbooks are re-imported and match. */
 const DECLARED_MONTH_CASES: Record<string, { cases: number; note: string }> = {
-  '2026-12': {
-    cases: 103,
-    // Set by Karthik, 2026-12-16, when the workbooks held 84.
-    note: 'stated by Karthik — workbooks held 84 at the time',
-  },
+  /* December's entry (103, stated 2026-12-16 when the workbooks held 84)
+     removed 2026-12-23: the workbooks were re-imported from the firms'
+     own case management sheets and now hold 149, past the declared
+     figure. Per the note above, that is exactly the condition for taking
+     the override out. */
 }
 
 /* The month an entry covers.

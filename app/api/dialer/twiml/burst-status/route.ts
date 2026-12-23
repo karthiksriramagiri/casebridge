@@ -24,5 +24,17 @@ export async function POST(req: NextRequest) {
       .eq('call_sid', callSid)
       .eq('outcome', 'pending')
   }
+
+  /* The lead hung up on their own while on hold, before the rep opened
+     them or anyone else's redirect reached Twilio first. Only the
+     'answered' guard matches that — a leg already bridged or already
+     marked overflow/canceled by this same hangup's own REST call is left
+     alone. */
+  if (status === 'completed') {
+    await db.from('dialer_burst_legs')
+      .update({ outcome: 'canceled', resolved_at: new Date().toISOString() })
+      .eq('call_sid', callSid)
+      .eq('outcome', 'answered')
+  }
   return new NextResponse(null, { status: 204 })
 }

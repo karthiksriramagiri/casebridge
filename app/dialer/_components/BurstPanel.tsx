@@ -2,17 +2,26 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-/* Five calls at once, and what each one is doing.
+/* Up to 5 calls at once, and what each one is doing.
 
-   A burst is over in about twenty seconds and every lane changes two or
-   three times inside it — ringing, answered, judged, bridged or dropped.
-   The rep cannot act on most of that; what they need is to see which lane
-   is about to become a conversation, and to be able to pull a lead out
-   before it is dialled again.
+   Started elsewhere — the "Call all at once" button in the rep's queue —
+   this panel only ever displays what is already running; it has no Start
+   control of its own; it polls by identity and picks up whatever the most
+   recent call-all put in the database.
 
-   Each lane is one lead. The colour is the outcome, not the call state,
-   because "ringing" and "machine" matter to the rep in completely
-   different ways and a single spinner hides that. */
+   A lane that answers does not get bridged on its own any more — AMD
+   screens out voicemail automatically, but a human waits on hold until the
+   rep clicks Open on that specific lane. That is the one action this panel
+   can take that matters: every other outcome here is just information,
+   this one decides which conversation the rep is about to have.
+
+   `active` is the actual call state from the rest of the page, not
+   anything this panel can infer on its own: a leg marked `bridged` stays
+   bridged forever as a historical fact even long after the rep hangs up
+   and dispositions it, because nothing re-polls a leg that is no longer
+   ringing or waiting. Without `active`, this panel would keep reporting
+   "Connected · Jasmyn Brown" as a present-tense claim minutes after that
+   call genuinely ended — which is exactly what looked broken. */
 
 export interface BurstLeg {
   id:           string
@@ -20,42 +29,85 @@ export interface BurstLeg {
   contact_name: string | null
   phone:        string | null
   firm:         string | null
+  contact_id?:  string | null
+  attempt_id?:  string | null
   answered_by:  string | null
   outcome:      string
+  created_at?:  string | null
+  answered_at?: string | null
 }
 
 export interface Burst {
   id:              string
   rep_identity:    string
   winner_call_sid: string | null
-  human_count:     number
   status:          string
+}
+
+export interface OpenedLead {
+  contactId: string | null
+  name:      string | null
+  phone:     string | null
+  firm:      string | null
+  attemptId: string | null
+  callSid:   string | null
 }
 
 /* A dot and a word, not a pill per row. Five pills stacked in a 288px
    column is a column of pills; the eye wants one moving thing and a label
    it can skim. */
 const OUTCOME: Record<string, { label: string; dot: string; row?: string }> = {
-  pending:   { label: 'Ringing',    dot: 'bg-muted-foreground/50' },
-  bridged:   { label: 'Connected',  dot: 'bg-success',     row: 'bg-success/10' },
-  overflow:  { label: 'Answered — no rep free', dot: 'bg-destructive', row: 'bg-destructive/10' },
-  machine:   { label: 'Voicemail',  dot: 'bg-warning' },
-  no_answer: { label: 'No answer',  dot: 'bg-muted-foreground/30' },
-  canceled:  { label: 'Released',   dot: 'bg-muted-foreground/30' },
-  removed:   { label: 'Removed',    dot: 'bg-muted-foreground/30' },
+  pending:   { label: 'Ringing',            dot: 'bg-muted-foreground/50' },
+  answered:  { label: 'Answered — waiting', dot: 'bg-warning',     row: 'bg-warning/10' },
+  bridged:   { label: 'Connected',          dot: 'bg-success',     row: 'bg-success/10' },
+  overflow:  { label: 'Answered — missed',  dot: 'bg-destructive', row: 'bg-destructive/10' },
+  machine:   { label: 'Voicemail',          dot: 'bg-warning' },
+  no_answer: { label: 'No answer',          dot: 'bg-muted-foreground/30' },
+  canceled:  { label: 'Released',           dot: 'bg-muted-foreground/30' },
+  removed:   { label: 'Removed',            dot: 'bg-muted-foreground/30' },
 }
 
-const LIVE = new Set(['pending'])
+const LIVE = new Set(['pending', 'answered'])
 
-export function BurstPanel({ identity }: { identity: string }) {
+function fmtElapsed(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+export function BurstPanel({ identity, active, burstId, onOpened, onExhausted }: {
+  identity: string
+  /** The page's real callState, collapsed to one bit: is a call-all (or a
+      lane it opened) actually still in flight. Drives this panel's own
+      reset — see the file note above. */
+  active: boolean
+  /** The specific burst to watch, once the page knows it — see the file
+      note above for why this isn't guessed from identity alone. Null
+      while a call-all is still being set up (park + device.connect +
+      burst/start all have to complete first). */
+  burstId: string | null
+  /** A lane the rep opened — the agent page needs this to put the right
+      lead's name, phone and disposition flow on screen. */
+  onOpened?: (lead: OpenedLead) => void
+  /** Every lane resolved and none of them ever got opened — nobody
+      answered, or nobody got to them in time. The page uses this to hang
+      up the park and move straight to the next 5. */
+  onExhausted?: () => void
+}) {
   const [burst, setBurst] = useState<Burst | null>(null)
   const [legs,  setLegs]  = useState<BurstLeg[]>([])
-  const [lines, setLines] = useState(3)
-  const [busy,  setBusy]  = useState(false)
   const [err,   setErr]   = useState('')
+  const [opening, setOpening] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const clock = useRef<ReturnType<typeof setInterval> | null>(null)
+  const exhaustedFor = useRef<string | null>(null)
 
-  const poll = useCallback(async (burstId?: string) => {
+  /* Always the explicit burstId prop when there is one — that is the
+     whole point of passing it down instead of asking "whichever burst is
+     newest for this identity", which races the new burst's own creation
+     (see the prop's doc comment). Identity is only a fallback for an
+     edge case where this panel is ever shown with no id handed down. */
+  const poll = useCallback(async () => {
     const q = burstId ? `burstId=${burstId}` : `identity=${encodeURIComponent(identity)}`
     try {
       const res = await fetch(`/api/dialer/burst/status?${q}`)
@@ -63,33 +115,72 @@ export function BurstPanel({ identity }: { identity: string }) {
       setBurst(d.burst ?? null)
       setLegs(d.legs ?? [])
     } catch { /* a dropped poll is not worth showing; the next one is 1s away */ }
-  }, [identity])
+  }, [identity, burstId])
 
-  /* Polled only while something is still undecided. A finished burst stays
-     on screen — the rep wants to see what happened — but stops costing a
-     request a second to say so. */
+  /* Polled while anything is still ringing or waiting to be opened. */
   useEffect(() => {
     const live = legs.some(l => LIVE.has(l.outcome))
     if (timer.current) { clearInterval(timer.current); timer.current = null }
-    if (live) timer.current = setInterval(() => poll(burst?.id), 1000)
+    if (live) timer.current = setInterval(poll, 1000)
     return () => { if (timer.current) clearInterval(timer.current) }
-  }, [legs, burst?.id, poll])
+  }, [legs, poll])
 
-  useEffect(() => { poll() }, [poll])
+  // A second ticking clock just for the per-lane elapsed timers.
+  useEffect(() => {
+    const live = legs.some(l => LIVE.has(l.outcome))
+    if (clock.current) { clearInterval(clock.current); clock.current = null }
+    if (live) clock.current = setInterval(() => setNow(Date.now()), 1000)
+    return () => { if (clock.current) clearInterval(clock.current) }
+  }, [legs])
 
-  async function start() {
-    setBusy(true); setErr('')
+  /* Poll the moment there is something to poll for — a batch just started
+     (burstId arrived) or we rejoined one already running (active flipped
+     true with a burstId already in hand). Not gated on `active` alone:
+     that flips true synchronously when the button is clicked, well before
+     burstId exists, so waiting on it alone was the original race. */
+  useEffect(() => { if (active && burstId) poll() }, [poll, active, burstId])
+
+  // The real call ended (hung up, dispositioned, or never bridged at all
+  // and the rep gave up) — this burst is history, not news.
+  useEffect(() => {
+    if (!active) { setBurst(null); setLegs([]); setErr(''); exhaustedFor.current = null }
+  }, [active])
+
+  // Nothing left ringing or waiting, and nobody ever got opened.
+  useEffect(() => {
+    if (!burst || legs.length === 0) return
+    const stillLive = legs.some(l => LIVE.has(l.outcome))
+    const everBridged = legs.some(l => l.outcome === 'bridged')
+    if (!stillLive && !everBridged && exhaustedFor.current !== burst.id) {
+      exhaustedFor.current = burst.id
+      onExhausted?.()
+    }
+  }, [legs, burst, onExhausted])
+
+  async function open(leg: BurstLeg) {
+    setOpening(leg.id)
+    setErr('')
     try {
-      const res = await fetch('/api/dialer/burst/start', {
+      const res = await fetch('/api/dialer/burst/open-leg', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identity, lines }),
+        body: JSON.stringify({ legId: leg.id, identity }),
       })
       const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'Could not start')
-      await poll(d.burstId)
-    } catch (e) { setErr((e as Error).message) }
-    setBusy(false)
+      if (!res.ok) throw new Error(d.error || 'Could not open that call')
+      await poll()
+      onOpened?.({
+        contactId: d.lead?.contactId ?? leg.contact_id ?? null,
+        name:      d.lead?.name ?? leg.contact_name,
+        phone:     d.lead?.phone ?? leg.phone,
+        firm:      d.lead?.firm ?? leg.firm,
+        attemptId: d.lead?.attemptId ?? leg.attempt_id ?? null,
+        callSid:   d.lead?.callSid ?? leg.call_sid,
+      })
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+    setOpening(null)
   }
 
   async function remove(leg: BurstLeg) {
@@ -109,69 +200,48 @@ export function BurstPanel({ identity }: { identity: string }) {
     }
   }
 
-  const live = legs.filter(l => LIVE.has(l.outcome)).length
+  const ringing   = legs.filter(l => l.outcome === 'pending').length
+  const waiting   = legs.filter(l => l.outcome === 'answered')
   const connected = legs.find(l => l.outcome === 'bridged')
+  const alreadyOnACall = !!connected
+
+  if (legs.length === 0 && !err) return null
 
   return (
     <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
-      {/* One line of chrome. The old header carried a sentence explaining
-          what burst dialling is, which a rep reads once and then has to
-          look past forever — it is in the empty state instead, where it is
-          read exactly when it is useful. */}
       <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border">
-        <span className="text-xs font-semibold text-foreground">Burst dial</span>
-
-        {live > 0 ? (
-          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-            {live} ringing
-          </span>
-        ) : connected ? (
+        {connected ? (
           <span className="text-[11px] font-medium text-success truncate">
             Connected · {connected.contact_name || connected.phone}
           </span>
-        ) : null}
-
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          {/* Labelled. Compacting the header stripped the word "lines" off
-              this and left a bare number beside a Start button, which says
-              nothing about what it controls. */}
-          <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-            <select
-              value={lines}
-              onChange={e => setLines(Number(e.target.value))}
-              disabled={busy || live > 0}
-              className="text-[11px] rounded-md border border-border bg-background px-1.5 py-1 text-foreground disabled:opacity-40"
-            >
-              {[2, 3, 4, 5].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-            at once
-          </label>
-          <button
-            onClick={start}
-            disabled={busy || live > 0}
-            className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-accent text-accent-foreground disabled:opacity-40"
-          >
-            {busy ? 'Dialling…' : live > 0 ? 'Running' : 'Start'}
-          </button>
-        </div>
+        ) : waiting.length > 0 ? (
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-warning">
+            <span className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse" />
+            {waiting.length} answered — pick one to open
+          </span>
+        ) : ringing > 0 ? (
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+            Dialled {legs.length} — {ringing} still ringing
+          </span>
+        ) : (
+          <span className="text-[11px] font-medium text-muted-foreground">Nobody answered — moving on…</span>
+        )}
       </div>
 
       {err && (
         <p className="px-4 py-2 text-xs text-destructive bg-destructive/10 border-b border-destructive/30">{err}</p>
       )}
 
-      {legs.length === 0 ? (
-        <p className="px-3 py-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-          Dials several leads at once and connects you to the first person
-          who answers. Voicemails are dropped automatically.
-        </p>
-      ) : (
+      {legs.length > 0 && (
         <div className="divide-y divide-border">
           {legs.map((l, i) => {
             const o = OUTCOME[l.outcome] ?? OUTCOME.pending
             const isLive = LIVE.has(l.outcome)
             const gone = l.outcome === 'removed'
+            const isAnswered = l.outcome === 'answered'
+            const since = l.outcome === 'answered' ? l.answered_at : l.outcome === 'pending' ? l.created_at : null
+            const elapsed = since ? fmtElapsed(now - Date.parse(since)) : null
             return (
               <div
                 key={l.id}
@@ -189,6 +259,7 @@ export function BurstPanel({ identity }: { identity: string }) {
                   <p className="text-[10px] text-muted-foreground truncate">
                     {[
                       o.label,
+                      elapsed,
                       l.firm?.toUpperCase(),
                       /* Twilio's own words, only when they add something the
                          lane colour does not already say. */
@@ -198,6 +269,20 @@ export function BurstPanel({ identity }: { identity: string }) {
                     ].filter(Boolean).join(' · ')}
                   </p>
                 </div>
+
+                {isAnswered && !alreadyOnACall && (
+                  <button
+                    onClick={() => open(l)}
+                    disabled={opening === l.id}
+                    className="shrink-0 rounded-md bg-success px-2 py-1 text-[11px] font-semibold text-white
+                               transition-colors hover:bg-success disabled:opacity-50"
+                  >
+                    {opening === l.id ? 'Opening…' : 'Open'}
+                  </button>
+                )}
+                {isAnswered && alreadyOnACall && (
+                  <span className="shrink-0 text-[10px] text-muted-foreground">on hold</span>
+                )}
 
                 {!gone && l.outcome !== 'bridged' && (
                   <button
