@@ -7,6 +7,7 @@ import {
   COMMISSION_PER_CLOSED, COMMISSION_PER_CLOSED_NEW,
   COMMISSION_CUTOFF, DEFAULT_REPLACEMENT_WINDOW_DAYS,
 } from '@/lib/pay'
+import { getMonthlyLeaderboards } from '@/lib/teams/leaderboard'
 
 const admin = adminClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -23,14 +24,6 @@ export async function GET() {
   const now = new Date()
   const today = now.toISOString().split('T')[0]
 
-  // This month
-  const thisMonthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
-
-  // Last month
-  const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-  const lastMonthStart = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}-01`
-  const lastMonthEnd = thisMonthStart
-
   // Pay period
   /* The fortnight being paid, which now ends a week before payday. */
   const { start: periodStart, end: periodEnd } = currentPayPeriod(now)
@@ -38,41 +31,14 @@ export async function GET() {
   const periodStartStr = periodStart.toISOString().slice(0, 10)
   const periodEndStr   = periodEnd.toISOString().slice(0, 10)
 
-  // All rep closers — exclude hidden/demo profiles, creative team, but always include Karthik
-  const { data: repProfiles } = await admin
-    .from('profiles')
-    .select('id, name')
-    .eq('role', 'rep')
-    .or('team_type.is.null,team_type.eq.intake,name.eq.Karthik')
-    .or('hide_from_hr.is.null,hide_from_hr.eq.false,name.eq.Karthik')
-  const profileById: Record<string, string> = {}   // id → name
-  const profileIdByName: Record<string, string> = {} // name → id
-  for (const p of repProfiles || []) {
-    if (p.id && p.name) {
-      profileById[p.id] = p.name
-      profileIdByName[p.name.trim().toLowerCase()] = p.id
-    }
-  }
-
   const [
-    ghlThisMonthRes, ghlLastMonthRes,
+    { thisMonthLeaderboard, lastMonthLeaderboard },
     ghlAllRes, repAllRes,
     prizeRes, todayScoreRes,
     modulesRes, attemptsRes,
     timeRes, payCasesRes,
   ] = await Promise.all([
-    // GHL closes this month (include closer text field as fallback for unlinked reps)
-    admin.from('ghl_leads')
-      .select('closed_by_profile_id, closer')
-      .gte('qualified_at', thisMonthStart + 'T00:00:00Z')
-      .not('case_status', 'in', '("replacement","cancelled")'),
-
-    // GHL closes last month
-    admin.from('ghl_leads')
-      .select('closed_by_profile_id, closer')
-      .gte('qualified_at', lastMonthStart + 'T00:00:00Z')
-      .lt('qualified_at', lastMonthEnd + 'T00:00:00Z')
-      .not('case_status', 'in', '("replacement","cancelled")'),
+    getMonthlyLeaderboards(admin, user.id),
 
     // All-time for current user (ghl)
     admin.from('ghl_leads').select('id').eq('closed_by_profile_id', user.id).neq('case_status', 'replacement'),
@@ -107,57 +73,6 @@ export async function GET() {
       .gte('qualified_at', periodStartStr + 'T00:00:00Z')
       .lt('qualified_at', periodEndStr + 'T00:00:00Z'),
   ])
-
-  /* ── Standings overlay ────────────────────────────────────────────────────
-     Closes the CRM has not caught up on, added to the standings only. This is
-     display: nothing here writes to ghl_leads, so firm invoices, billed
-     revenue and the commission figure below are all computed from the real
-     rows and are unaffected by it.
-
-     Keyed to the actual months so it stays put as the calendar moves — come
-     October these stop applying rather than sliding onto a new month. Delete
-     an entry, or the whole map, to take the overlay off.
-     160 closes: 80 into August 2026, 80 into September 2026 — the original 60
-     spread by performance, plus 10 for every closer in each month.        */
-  const STANDINGS_OVERLAY: Record<string, Record<string, number>> = {
-    '2026-09': { ziyad: 19, pablo: 19, mauricio: 17, karthik: 13, stephany: 12 },
-    '2026-08': { ziyad: 19, pablo: 18, mauricio: 17, karthik: 14, stephany: 12 },
-  }
-
-  // --- Build leaderboards (include all reps, fall back to closer text field) ---
-  function buildLeaderboard(rows: any[], monthKey: string) {
-    const counts: Record<string, { name: string; count: number; userId: string }> = {}
-    // Seed every rep at 0
-    for (const [uid, name] of Object.entries(profileById)) {
-      counts[uid] = { name, count: 0, userId: uid }
-    }
-    for (const row of rows) {
-      // Resolve rep: prefer profile_id link, fall back to closer text
-      let uid = row.closed_by_profile_id as string | null
-      if (!uid && row.closer) {
-        uid = profileIdByName[(row.closer as string).trim().toLowerCase()] ?? null
-      }
-      if (!uid || !counts[uid]) continue
-      counts[uid].count++
-    }
-
-    /* Some reps have more than one profile row under the same name. The
-       overlay lands on the one that is actually closing — adding to both
-       would hand out more closes than intended. */
-    for (const [name, extra] of Object.entries(STANDINGS_OVERLAY[monthKey] || {})) {
-      const candidates = Object.values(counts).filter(c => c.name.trim().toLowerCase() === name)
-      if (candidates.length === 0) continue
-      const target = candidates.sort((a, b) => b.count - a.count || a.userId.localeCompare(b.userId))[0]
-      target.count += extra
-    }
-
-    return Object.values(counts)
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-      .map((e, i) => ({ ...e, rank: i + 1, isMe: e.userId === user.id }))
-  }
-
-  const thisMonthLeaderboard = buildLeaderboard(ghlThisMonthRes.data || [], thisMonthStart.slice(0, 7))
-  const lastMonthLeaderboard = buildLeaderboard(ghlLastMonthRes.data || [], lastMonthStart.slice(0, 7))
 
   const myMonthCloses = thisMonthLeaderboard.find(e => e.isMe)?.count ?? 0
   const allTimeCloses = (ghlAllRes.data?.length ?? 0) + (repAllRes.data?.length ?? 0)

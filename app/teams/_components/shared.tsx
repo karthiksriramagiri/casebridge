@@ -272,6 +272,55 @@ export function Skeleton({ className }: { className?: string }) {
   return <div className={cn('animate-pulse rounded bg-muted', className)} />
 }
 
+export interface LeaderboardEntry {
+  name: string
+  count: number
+  rank: number
+  isMe: boolean
+  userId: string
+}
+
+function RankBadge({ rank }: { rank: number }) {
+  if (rank === 1) return <span className="text-lg">🥇</span>
+  if (rank === 2) return <span className="text-lg">🥈</span>
+  if (rank === 3) return <span className="text-lg">🥉</span>
+  return <span className="text-xs font-bold text-muted-foreground w-6 text-center">#{rank}</span>
+}
+
+/* Closes, ranked. Shared by the rep's own Home page and the admin
+   leaderboard — the rep sees "(you)" against their own row, the admin sees
+   the same ranked list with nobody highlighted. */
+export function LeaderboardCard({
+  title, entries, emptyText,
+}: { title: string; entries: LeaderboardEntry[]; emptyText: string }) {
+  return (
+    <div className="bg-card rounded-xl border border-border overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-border">
+        <h2 className="font-semibold text-foreground text-sm">{title}</h2>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-sm text-muted-foreground text-center py-8">{emptyText}</p>
+      ) : (
+        <div className="divide-y divide-border">
+          {entries.map(e => (
+            <div key={e.userId} className={cn('flex items-center justify-between px-5 py-2.5', e.isMe && 'bg-accent')}>
+              <div className="flex items-center gap-2.5">
+                <RankBadge rank={e.rank} />
+                <span className={cn('text-sm font-medium', e.isMe ? 'text-primary font-semibold' : 'text-foreground')}>
+                  {e.name}{e.isMe && <span className="ml-1 text-xs text-accent-foreground/70">(you)</span>}
+                </span>
+              </div>
+              <span className={cn('text-sm font-bold', e.rank === 1 ? 'text-warning' : 'text-muted-foreground')}>
+                {e.count} {e.count === 1 ? 'close' : 'closes'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function downloadCsv(filename: string, rows: (string | number)[][]) {
   const csv = rows.map((r) => r.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(',')).join('\n')
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))

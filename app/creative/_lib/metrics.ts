@@ -8,6 +8,7 @@ export const RANGES: { key: RangeKey; label: string }[] = [
   { key: '3d', label: 'Last 3 days' },
   { key: '5d', label: 'Last 5 days' },
   { key: '7d', label: 'Last 7 days' },
+  { key: '14d', label: 'Last 14 days' },
   { key: 'month', label: 'This month' },
   { key: 'max', label: 'Maximum' },
 ]
@@ -39,6 +40,8 @@ export function rangeBounds(key: RangeKey): { start: string; end: string } {
       return { start: addDays(TODAY, -4), end: TODAY }
     case '7d':
       return { start: addDays(TODAY, -6), end: TODAY }
+    case '14d':
+      return { start: addDays(TODAY, -13), end: TODAY }
     case 'month':
       return { start: `${TODAY.slice(0, 7)}-01`, end: TODAY }
     case 'max':

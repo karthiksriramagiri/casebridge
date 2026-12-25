@@ -6,9 +6,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import TeamsShell from '../dashboard/TeamsShell'
 import TimeclockWidget from '../dashboard/TimeclockWidget'
-import { PageHeader, PageBody } from '@/app/teams/_components/shared'
-
-interface LeaderboardEntry { name: string; count: number; rank: number; isMe: boolean; userId: string }
+import { PageHeader, PageBody, LeaderboardCard, type LeaderboardEntry } from '@/app/teams/_components/shared'
 
 interface HomeData {
   thisMonthLeaderboard: LeaderboardEntry[]
@@ -24,44 +22,6 @@ interface HomeData {
 
 function fmt$(n: number) {
   return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-function RankBadge({ rank }: { rank: number }) {
-  if (rank === 1) return <span className="text-lg">🥇</span>
-  if (rank === 2) return <span className="text-lg">🥈</span>
-  if (rank === 3) return <span className="text-lg">🥉</span>
-  return <span className="text-xs font-bold text-muted-foreground w-6 text-center">#{rank}</span>
-}
-
-function LeaderboardCard({
-  title, entries, emptyText,
-}: { title: string; entries: LeaderboardEntry[]; emptyText: string }) {
-  return (
-    <div className="bg-card rounded-xl border border-border overflow-hidden">
-      <div className="px-5 py-3.5 border-b border-border">
-        <h2 className="font-semibold text-foreground text-sm">{title}</h2>
-      </div>
-      {entries.length === 0 ? (
-        <p className="text-sm text-muted-foreground text-center py-8">{emptyText}</p>
-      ) : (
-        <div className="divide-y divide-border">
-          {entries.map(e => (
-            <div key={e.userId} className={`flex items-center justify-between px-5 py-2.5 ${e.isMe ? 'bg-accent' : ''}`}>
-              <div className="flex items-center gap-2.5">
-                <RankBadge rank={e.rank} />
-                <span className={`text-sm font-medium ${e.isMe ? 'text-primary font-semibold' : 'text-foreground'}`}>
-                  {e.name}{e.isMe && <span className="ml-1 text-xs text-accent-foreground/70">(you)</span>}
-                </span>
-              </div>
-              <span className={`text-sm font-bold ${e.rank === 1 ? 'text-warning' : 'text-muted-foreground'}`}>
-                {e.count} {e.count === 1 ? 'close' : 'closes'}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  )
 }
 
 export default function HomePage() {

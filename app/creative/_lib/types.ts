@@ -83,7 +83,7 @@ export type AccountInfo = {
   error: string | null
 }
 
-export type RangeKey = 'today' | 'yest' | 'ty' | '3d' | '5d' | '7d' | 'month' | 'max'
+export type RangeKey = 'today' | 'yest' | 'ty' | '3d' | '5d' | '7d' | '14d' | 'month' | 'max'
 
 export type Totals = {
   spend: number
