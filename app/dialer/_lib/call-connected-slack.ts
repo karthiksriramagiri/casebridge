@@ -6,12 +6,13 @@
    a second set of ears, a case someone on the floor asked to be told
    about the moment it picked up, a call the rep wants a witness to.
 
-   Its own webhook, not one of the others already in .env.local — the same
-   reason burst-slack.ts has its own: each belongs to a channel somebody
-   watches for a specific reason, and reusing one quietly puts a different
-   kind of alarm in front of people who never asked for it. */
+   Shares the burst-overflow webhook rather than getting its own — Karthik
+   confirmed this one, deliberately, rather than it being assumed the way
+   reusing a webhook normally should not be. If this channel turns out to
+   be the wrong audience for a manual "I'm connected" ping, give it its own
+   SLACK_DIALER_CONNECTED_WEBHOOK instead of changing who reads this one. */
 
-const WEBHOOK = (process.env.SLACK_DIALER_CONNECTED_WEBHOOK ?? '').trim()
+const WEBHOOK = (process.env.SLACK_DIALER_OVERFLOW_WEBHOOK ?? '').trim()
 
 export interface ConnectedAlert {
   repName:   string
@@ -23,8 +24,8 @@ export interface ConnectedAlert {
 /** Fire-and-forget: a Slack outage must never hold up a live call. */
 export function alertConnected(a: ConnectedAlert): { sent: boolean; reason?: string } {
   if (!WEBHOOK) {
-    console.warn('[call:slack] SLACK_DIALER_CONNECTED_WEBHOOK not set — notification dropped')
-    return { sent: false, reason: 'SLACK_DIALER_CONNECTED_WEBHOOK is not set' }
+    console.warn('[call:slack] SLACK_DIALER_OVERFLOW_WEBHOOK not set — notification dropped')
+    return { sent: false, reason: 'SLACK_DIALER_OVERFLOW_WEBHOOK is not set' }
   }
 
   const who = a.leadName?.trim() || a.leadPhone || 'a lead'
