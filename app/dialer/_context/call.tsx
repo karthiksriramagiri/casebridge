@@ -13,6 +13,13 @@ export interface CallMeta {
   queueId?:    string
   numberPool?: string
   stageName?:  string
+  /** Where "Return to call" should take the rep back to. Without this,
+      the call bar always pointed at /dialer/agent regardless of which
+      page actually placed the call — a rep who dialled from Today's
+      Leads, wandered off, and came back landed on the agent page with no
+      way back to that board's own wrap-up panel or its auto-advance
+      loop, which is not where the call started. */
+  returnTo?:   string
 }
 
 interface CallContextValue {
@@ -24,6 +31,7 @@ interface CallContextValue {
   muted:          boolean
   callerIdUsed:   string | null
   customerCallSid: string | null
+  returnPath:     string | null
   identity:       string
   setIdentity:    (id: string) => void
   placeCall:      (lead: Lead, meta?: CallMeta) => Promise<void>
@@ -49,6 +57,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [muted,        setMuted]        = useState(false)
   const [callerIdUsed,   setCallerIdUsed]   = useState<string | null>(null)
   const [customerCallSid, setCustomerCallSid] = useState<string | null>(null)
+  const [returnPath,   setReturnPath]   = useState<string | null>(null)
   const [identity,     setIdentity_]    = useState('agent')
   function setIdentity(id: string) { setIdentity_(id); identityRef.current = id }
 
@@ -134,6 +143,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setCallState('ringing')
     setCallerIdUsed(null)
     setCustomerCallSid(null)
+    setReturnPath(meta?.returnTo ?? '/dialer/agent')
 
     try {
       // Create conference and dial customer
@@ -193,6 +203,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setCallState('ringing')
     setCallerIdUsed(null)
     setCustomerCallSid(null)
+    setReturnPath('/dialer/agent')
 
     try {
       const parkRes = await fetch('/api/dialer/call/park', {
@@ -324,6 +335,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   return (
     <CallContext.Provider value={{
       deviceReady, deviceError, callState, currentLead, callDuration, muted, callerIdUsed, customerCallSid,
+      returnPath,
       identity, setIdentity, placeCall, callAll, rejoin, answerInbound, joinConference, hangUp, toggleMute, sendDtmf,
       setCurrentLead, setCallState,
     }}>

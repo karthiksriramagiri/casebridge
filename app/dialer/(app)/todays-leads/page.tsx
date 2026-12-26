@@ -154,13 +154,28 @@ export default function TodaysLeadsPage() {
      return to 'idle', which only happens once a disposition has been
      recorded — and that used to be possible only on the agent page, so the
      board sat at "1 of 7 dialled" behind a call bar asking for a wrap-up
-     on another screen. The panel below is that step, moved here. */
+     on another screen. The panel below is that step, moved here.
+
+     lastDialed is this component's own ref, so it is empty the moment this
+     page remounts — which happens whenever a rep dials here, wanders off
+     to another page mid-ring, and uses "Return to call" to come back; the
+     call's own context state survives that round trip even though this
+     page's state does not. currentLead is read as the fallback for exactly
+     that case: missing attemptId means the queue side of the disposition
+     is skipped, but the call itself still gets wrapped up here rather than
+     leaving the rep stranded on a panel with no name on it. */
   useEffect(() => {
     if (callState === 'wrapup') {
-      setWrapLead(lastDialed.current)
+      const fallback = currentLead && !lastDialed.current ? {
+        contactId: currentLead.contactId, opportunityId: '', name: currentLead.name,
+        phone: currentLead.phone, firm: currentLead.source, lang: 'en', stage: '',
+        createdAt: currentLead.lastActivity, liveRep: null, liveSince: null,
+        lastCall: null, queuedFor: null, attemptId: null,
+      } : null
+      setWrapLead(lastDialed.current ?? fallback)
       setPicked(null); setCallbackAt(''); setReason('')
     }
-  }, [callState])
+  }, [callState]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /* Record the outcome and release the call.
 
@@ -238,6 +253,28 @@ export default function TodaysLeadsPage() {
     await dial(l)
   }
 
+  /* The per-row play button: work the list starting at this lead rather
+     than wherever the top-down scan would otherwise resume. Everything
+     above it is marked as if already dialled — this run skips those rows,
+     it does not call them — and the loop takes over from here exactly as
+     Start would. */
+  function startFrom(l: Lead) {
+    if (busy) { setNote('Finish your current call first.'); return }
+    const leads = boardRef.current?.leads ?? []
+    const idx = leads.findIndex(x => x.contactId === l.contactId)
+    if (idx < 0 || !l.phone || l.liveRep) return
+    dialedRef.current = new Set(leads.slice(0, idx).map(x => x.contactId))
+    quickFails.current = 0
+    runningRef.current = true
+    setRunning(true)
+    setNote('')
+    dialedRef.current.add(l.contactId)
+    setDialed([...dialedRef.current])
+    lastDialed.current = l
+    dialAt.current = Date.now()
+    dial(l)
+  }
+
   function startRun() {
     if (busy) { setNote('Finish your current call first.'); return }
     /* A fresh press starts the list again. A rep who stopped halfway and
@@ -289,7 +326,7 @@ export default function TodaysLeadsPage() {
         id: l.contactId, contactId: l.contactId, name: l.name, phone: l.phone,
         email: '', company: '', source: 'todays-leads', tags: [], lastActivity: l.createdAt,
       },
-      { firm: l.firm, numberPool: POOL, stageName: l.stage },
+      { firm: l.firm, numberPool: POOL, stageName: l.stage, returnTo: '/dialer/todays-leads' },
     )
     /* Reflect the claim immediately rather than waiting for the next poll —
        ten seconds is long enough for a second rep to start the same row. */
@@ -529,6 +566,21 @@ export default function TodaysLeadsPage() {
                       </p>
                     ) : null}
                   </div>
+
+                  <button
+                    onClick={() => startFrom(l)}
+                    disabled={busy || onCall || !deviceReady}
+                    title={
+                      onCall ? 'Someone is on this call' :
+                      !deviceReady ? 'Phone not ready' :
+                      busy ? 'Finish your current call first' : `Work the list starting at ${l.name}`
+                    }
+                    className="flex shrink-0 items-center justify-center w-7 h-7 rounded-md
+                               border border-border text-muted-foreground hover:text-foreground
+                               hover:border-foreground/40 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <Play className="w-3 h-3" fill="currentColor" />
+                  </button>
 
                   <button
                     onClick={() => dial(l)}

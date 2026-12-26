@@ -1,9 +1,11 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { ArrowLeft, Mic, MicOff, PhoneOff } from 'lucide-react'
+import { ArrowLeft, Mic, MicOff, PhoneOff, Radio } from 'lucide-react'
 import { useCall } from '../../_context/call'
+import { useAuth } from '../../_context/auth'
 import { cn } from '@/lib/utils'
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -27,11 +29,35 @@ function duration(sec: number) {
   return `${m}:${s}`
 }
 
+type NotifyState = 'idle' | 'sending' | 'sent' | 'error'
+
 export function CallBar() {
   const pathname = usePathname()
-  const { callState, currentLead, callDuration, hangUp, muted, toggleMute } = useCall()
+  const { callState, currentLead, callDuration, hangUp, muted, toggleMute, returnPath } = useCall()
+  const { name } = useAuth()
+  const [notify, setNotify] = useState<NotifyState>('idle')
 
   if (callState === 'idle' || pathname === '/dialer/agent') return null
+
+  async function notifyConnected() {
+    setNotify('sending')
+    try {
+      const res = await fetch('/api/dialer/call/notify-connected', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repName:   name || 'A rep',
+          leadName:  currentLead?.name ?? null,
+          leadPhone: currentLead?.phone ?? null,
+          firm:      currentLead?.source ?? null,
+        }),
+      })
+      setNotify(res.ok ? 'sent' : 'error')
+    } catch {
+      setNotify('error')
+    }
+    setTimeout(() => setNotify('idle'), 2500)
+  }
 
   const tone =
     callState === 'ringing' ? 'bg-warning text-foreground'
@@ -74,14 +100,35 @@ export function CallBar() {
             {muted ? 'Unmute' : 'Mute'}
           </button>
         )}
-        <Link
-          href="/dialer/agent"
-          className="flex items-center gap-1.5 rounded-md bg-black/10 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-black/20"
-        >
-          <ArrowLeft className="size-3.5" aria-hidden />
-          <span className="hidden sm:inline">Return to call</span>
-          <span className="sm:hidden">Back</span>
-        </Link>
+        {callState === 'connected' && (
+          <button
+            type="button"
+            onClick={notifyConnected}
+            disabled={notify === 'sending'}
+            title="Tell the floor on Slack that you're connected with this lead"
+            className="flex items-center gap-1.5 rounded-md bg-black/10 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-black/20 disabled:opacity-60"
+          >
+            <Radio className="size-3.5" aria-hidden />
+            {notify === 'sending' ? 'Sending…'
+              : notify === 'sent' ? 'Sent ✓'
+              : notify === 'error' ? 'Failed'
+              : 'Connected'}
+          </button>
+        )}
+        {/* Pointless, not just redundant, when you're already standing on
+            the page it would take you to — Today's Leads has its own
+            inline wrap-up panel, so a rep who is looking right at it does
+            not need a link back to where they already are. */}
+        {pathname !== (returnPath ?? '/dialer/agent') && (
+          <Link
+            href={returnPath ?? '/dialer/agent'}
+            className="flex items-center gap-1.5 rounded-md bg-black/10 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-black/20"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden />
+            <span className="hidden sm:inline">Return to call</span>
+            <span className="sm:hidden">Back</span>
+          </Link>
+        )}
         {callState !== 'wrapup' && (
           <button
             type="button"
