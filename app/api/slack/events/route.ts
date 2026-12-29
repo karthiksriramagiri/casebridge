@@ -118,6 +118,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true })
     }
 
+    console.log('[reaction_added] reaction:', event.reaction, 'channel:', channel)
+
     const messagePostedAt = new Date(parseFloat(messageTsStr) * 1000)
     const reactedAt       = new Date(parseFloat(eventTsStr) * 1000)
     const responseSeconds = Math.round((reactedAt.getTime() - messagePostedAt.getTime()) / 1000)
