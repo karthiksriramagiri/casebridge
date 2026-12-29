@@ -16,6 +16,10 @@ const SLACK_NEW_LEAD_CHANNELS = new Set(
   (process.env.SLACK_NEW_LEAD_CHANNELS || '').split(',').map(s => s.trim()).filter(Boolean)
 )
 
+// This channel isn't about "leads" specifically, so the claim reply reads as
+// a plain claim rather than "got the lead!" everywhere else uses.
+const SMS_CLAIM_CHANNEL = 'C0ANF09H6NQ'
+
 // Returns true if the message is a root channel message (not a thread reply).
 // conversations.history only surfaces root messages, so if the exact ts isn't
 // found there, the reacted message must be a thread reply.
@@ -163,10 +167,13 @@ export async function POST(req: NextRequest) {
 
       console.log('[lead-claim] insert result — error:', claimError?.code, claimError?.message)
 
+      const isSmsChannel = channel === SMS_CLAIM_CHANNEL
+
       if (!claimError) {
         const displayName = profile?.name || `<@${slackUserId}>`
         console.log('[lead-claim] winner:', displayName, '— posting to thread')
-        const res = await postThreadReply(channel, messageTsStr, `✅ *${displayName}* got the lead!`)
+        const text = isSmsChannel ? `✅ *${displayName}* claimed this!` : `✅ *${displayName}* got the lead!`
+        const res = await postThreadReply(channel, messageTsStr, text)
         console.log('[lead-claim] postMessage result:', res)
       } else if (claimError.code === '23505') {
         const { data: existing } = await admin
@@ -181,7 +188,10 @@ export async function POST(req: NextRequest) {
             .eq('slack_user_id', existing.claimed_by_slack_id)
             .maybeSingle()
           const firstName = firstProfile?.name || `<@${existing.claimed_by_slack_id}>`
-          await postThreadReply(channel, messageTsStr, `⚡ *${firstName}* already claimed this lead first.`)
+          const text = isSmsChannel
+            ? `⚡ *${firstName}* already claimed this.`
+            : `⚡ *${firstName}* already claimed this lead first.`
+          await postThreadReply(channel, messageTsStr, text)
         }
       }
     }
