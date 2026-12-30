@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
     await admin.from('lead_claims').insert({
       message_ts: `debug:${Date.now()}`,
       channel_id: channel ?? null,
-      claimed_by_slack_id: `debug:${event.reaction}:${slackUserId}`,
+      claimed_by_slack_id: `debug:reaction=${event.reaction}:ts=${messageTsStr || 'MISSING'}:ets=${eventTsStr || 'MISSING'}:user=${slackUserId || 'MISSING'}`,
     }).then(
       (r) => console.log('[debug-insert] ok', r.error?.message),
       (e) => console.log('[debug-insert] threw', e?.message),
@@ -212,6 +212,13 @@ export async function POST(req: NextRequest) {
 
     } catch (err) {
       console.error('[reaction_added] error:', err)
+      try {
+        await admin.from('lead_claims').insert({
+          message_ts: `debug:${Date.now()}`,
+          channel_id: channel ?? null,
+          claimed_by_slack_id: `debug:threw:${(err as Error)?.message ?? String(err)}`.slice(0, 200),
+        })
+      } catch {}
     }
   }
 
