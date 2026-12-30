@@ -16,18 +16,19 @@ const SLACK_NEW_LEAD_CHANNELS = new Set(
   (process.env.SLACK_NEW_LEAD_CHANNELS || '').split(',').map(s => s.trim()).filter(Boolean)
 )
 
-// This channel isn't about "leads" specifically, so the claim reply reads as
-// a plain claim rather than "got the lead!" everywhere else uses.
+// These channels aren't about "leads" specifically, so the claim reply reads
+// as a plain claim rather than "got the lead!" everywhere else uses.
 const SMS_CLAIM_CHANNEL = 'C0ANF09H6NQ'
+const PLAIN_CLAIM_CHANNELS = new Set([SMS_CLAIM_CHANNEL, 'C0B6FJYDVDH'])
 
-/* Always-on for the Spanish lead channel and the SMS channel, independent of
-   SLACK_NEW_LEAD_CHANNELS. That var's real production value couldn't be
-   confirmed — `vercel env pull` blanks out variables marked Sensitive, so an
-   empty read doesn't mean an empty value, and it may already be scoped to
-   just the original channel. Checking these two ids here, outside the env
-   set, adds them without guessing at — or risking — a secret the working
-   channel already depends on. */
-const ALWAYS_CLAIM_CHANNELS = new Set([SMS_CLAIM_CHANNEL, 'C0BER0SRRTQ', 'C0B6FJYDVDH'])
+/* Always-on for the Spanish lead channel and the plain-claim channels above,
+   independent of SLACK_NEW_LEAD_CHANNELS. That var's real production value
+   couldn't be confirmed — `vercel env pull` blanks out variables marked
+   Sensitive, so an empty read doesn't mean an empty value, and it may already
+   be scoped to just the original channel. Checking these ids here, outside
+   the env set, adds them without guessing at — or risking — a secret the
+   working channel already depends on. */
+const ALWAYS_CLAIM_CHANNELS = new Set([...PLAIN_CLAIM_CHANNELS, 'C0BER0SRRTQ'])
 
 // Returns true if the message is a root channel message (not a thread reply).
 // conversations.history only surfaces root messages, so if the exact ts isn't
@@ -178,12 +179,12 @@ export async function POST(req: NextRequest) {
 
       console.log('[lead-claim] insert result — error:', claimError?.code, claimError?.message)
 
-      const isSmsChannel = channel === SMS_CLAIM_CHANNEL
+      const usesPlainWording = PLAIN_CLAIM_CHANNELS.has(channel)
 
       if (!claimError) {
         const displayName = profile?.name || `<@${slackUserId}>`
         console.log('[lead-claim] winner:', displayName, '— posting to thread')
-        const text = isSmsChannel ? `✅ *${displayName}* claimed this!` : `✅ *${displayName}* got the lead!`
+        const text = usesPlainWording ? `✅ *${displayName}* claimed this!` : `✅ *${displayName}* got the lead!`
         const res = await postThreadReply(channel, messageTsStr, text)
         console.log('[lead-claim] postMessage result:', res)
       } else if (claimError.code === '23505') {
@@ -199,7 +200,7 @@ export async function POST(req: NextRequest) {
             .eq('slack_user_id', existing.claimed_by_slack_id)
             .maybeSingle()
           const firstName = firstProfile?.name || `<@${existing.claimed_by_slack_id}>`
-          const text = isSmsChannel
+          const text = usesPlainWording
             ? `⚡ *${firstName}* already claimed this.`
             : `⚡ *${firstName}* already claimed this lead first.`
           await postThreadReply(channel, messageTsStr, text)
