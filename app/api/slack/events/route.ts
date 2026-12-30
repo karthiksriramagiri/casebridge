@@ -114,11 +114,16 @@ export async function POST(req: NextRequest) {
     const eventTsStr: string   = event.event_ts || ''
     const slackUserId: string  = event.user || ''
 
+    console.log('[reaction_added] raw:', JSON.stringify({
+      reaction: event.reaction, channel, messageTsStr, eventTsStr, slackUserId, item: event.item,
+    }))
+
     if (!messageTsStr || !eventTsStr || !slackUserId || !channel) {
+      console.log('[reaction_added] missing a required field, returning early')
       return NextResponse.json({ ok: true })
     }
 
-    console.log('[reaction_added] reaction:', event.reaction, 'channel:', channel)
+    try {
 
     const messagePostedAt = new Date(parseFloat(messageTsStr) * 1000)
     const reactedAt       = new Date(parseFloat(eventTsStr) * 1000)
@@ -196,6 +201,10 @@ export async function POST(req: NextRequest) {
           await postThreadReply(channel, messageTsStr, text)
         }
       }
+    }
+
+    } catch (err) {
+      console.error('[reaction_added] error:', err)
     }
   }
 
