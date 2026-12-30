@@ -27,7 +27,7 @@ const SMS_CLAIM_CHANNEL = 'C0ANF09H6NQ'
    just the original channel. Checking these two ids here, outside the env
    set, adds them without guessing at — or risking — a secret the working
    channel already depends on. */
-const ALWAYS_CLAIM_CHANNELS = new Set([SMS_CLAIM_CHANNEL, 'C0BER0SRRTQ'])
+const ALWAYS_CLAIM_CHANNELS = new Set([SMS_CLAIM_CHANNEL, 'C0BER0SRRTQ', 'C0B6FJYDVDH'])
 
 // Returns true if the message is a root channel message (not a thread reply).
 // conversations.history only surfaces root messages, so if the exact ts isn't
