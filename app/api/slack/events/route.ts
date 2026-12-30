@@ -114,9 +114,16 @@ export async function POST(req: NextRequest) {
     const eventTsStr: string   = event.event_ts || ''
     const slackUserId: string  = event.user || ''
 
-    console.log('[reaction_added] raw:', JSON.stringify({
-      reaction: event.reaction, channel, messageTsStr, eventTsStr, slackUserId, item: event.item,
-    }))
+    // Temporary: console logs are getting lost in this deployment's log volume,
+    // so write unconditionally to a durable table to confirm what Slack actually sent.
+    await admin.from('lead_claims').insert({
+      message_ts: `debug:${Date.now()}`,
+      channel_id: channel ?? null,
+      claimed_by_slack_id: `debug:${event.reaction}:${slackUserId}`,
+    }).then(
+      (r) => console.log('[debug-insert] ok', r.error?.message),
+      (e) => console.log('[debug-insert] threw', e?.message),
+    )
 
     if (!messageTsStr || !eventTsStr || !slackUserId || !channel) {
       console.log('[reaction_added] missing a required field, returning early')
