@@ -20,6 +20,15 @@ const SLACK_NEW_LEAD_CHANNELS = new Set(
 // a plain claim rather than "got the lead!" everywhere else uses.
 const SMS_CLAIM_CHANNEL = 'C0ANF09H6NQ'
 
+/* Always-on for the Spanish lead channel and the SMS channel, independent of
+   SLACK_NEW_LEAD_CHANNELS. That var's real production value couldn't be
+   confirmed — `vercel env pull` blanks out variables marked Sensitive, so an
+   empty read doesn't mean an empty value, and it may already be scoped to
+   just the original channel. Checking these two ids here, outside the env
+   set, adds them without guessing at — or risking — a secret the working
+   channel already depends on. */
+const ALWAYS_CLAIM_CHANNELS = new Set([SMS_CLAIM_CHANNEL, 'C0BER0SRRTQ'])
+
 // Returns true if the message is a root channel message (not a thread reply).
 // conversations.history only surfaces root messages, so if the exact ts isn't
 // found there, the reacted message must be a thread reply.
@@ -114,24 +123,12 @@ export async function POST(req: NextRequest) {
     const eventTsStr: string   = event.event_ts || ''
     const slackUserId: string  = event.user || ''
 
-    // Temporary: console logs are getting lost in this deployment's log volume,
-    // so write unconditionally to a durable table to confirm what Slack actually sent.
-    await admin.from('lead_claims').insert({
-      message_ts: `debug:${Date.now()}`,
-      channel_id: channel ?? null,
-      claimed_by_slack_id: `debug:reaction=${event.reaction}:ts=${messageTsStr || 'MISSING'}:ets=${eventTsStr || 'MISSING'}:user=${slackUserId || 'MISSING'}`,
-    }).then(
-      (r) => console.log('[debug-insert] ok', r.error?.message),
-      (e) => console.log('[debug-insert] threw', e?.message),
-    )
-
     if (!messageTsStr || !eventTsStr || !slackUserId || !channel) {
       console.log('[reaction_added] missing a required field, returning early')
       return NextResponse.json({ ok: true })
     }
 
     try {
-
     const messagePostedAt = new Date(parseFloat(messageTsStr) * 1000)
     const reactedAt       = new Date(parseFloat(eventTsStr) * 1000)
     const responseSeconds = Math.round((reactedAt.getTime() - messagePostedAt.getTime()) / 1000)
@@ -158,7 +155,7 @@ export async function POST(req: NextRequest) {
     // ── Lead claim winner announcement (new lead channels, ✅ only) ───────────
     if (
       event.reaction === 'white_check_mark' &&
-      (SLACK_NEW_LEAD_CHANNELS.size === 0 || SLACK_NEW_LEAD_CHANNELS.has(channel))
+      (SLACK_NEW_LEAD_CHANNELS.size === 0 || SLACK_NEW_LEAD_CHANNELS.has(channel) || ALWAYS_CLAIM_CHANNELS.has(channel))
     ) {
       // Only fire for reactions on the root lead message, not thread replies
       const isRoot = await isRootMessage(channel, messageTsStr)
@@ -212,13 +209,6 @@ export async function POST(req: NextRequest) {
 
     } catch (err) {
       console.error('[reaction_added] error:', err)
-      try {
-        await admin.from('lead_claims').insert({
-          message_ts: `debug:${Date.now()}`,
-          channel_id: channel ?? null,
-          claimed_by_slack_id: `debug:threw:${(err as Error)?.message ?? String(err)}`.slice(0, 200),
-        })
-      } catch {}
     }
   }
 
