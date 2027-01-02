@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
-  currentPayPeriod, nextPaymentDate, fmtPayDate,
+  payPeriodInProgress, fmtPayDate,
   billableHoursForDay, recentPayDates, payPeriodFor,
   tierCommission,
   STANDARD_HOURLY,
@@ -29,12 +29,13 @@ export async function buildPaycheck(admin: Admin, profileId: string, repName: st
   const now = new Date()
   const nowMs = now.getTime()
   const todayStr = now.toISOString().slice(0, 10)
-  /* The day the money lands, and the fortnight it pays for. Two dates now
-     rather than one: pay runs a week behind the work it covers, so the
-     cheque dated Dec 18 is for Nov 28 to Dec 11. Hours are counted over
-     the fortnight; a commission clears against the pay date. */
-  const payDate     = nextPaymentDate(now)
-  const { start: periodStart, end: periodEnd } = currentPayPeriod(now)
+  /* The fortnight actually being worked, and the day it will be paid. Not
+     the fortnight of the next payday — pay runs a week behind the work it
+     covers, so between Dec 26 and the night of Jan 1 the next payday
+     (Jan 1) is for Dec 12–25, which already closed; the rep's own page
+     wants the one still open at the top, with Dec 12–25 folded into their
+     previous paychecks below as closed but not yet paid. */
+  const { start: periodStart, end: periodEnd, payDate } = payPeriodInProgress(now)
   const periodStartStr = periodStart.toISOString().slice(0, 10)
   const periodEndStr   = periodEnd.toISOString().slice(0, 10)
 
@@ -324,6 +325,14 @@ export async function buildPaycheck(admin: Admin, profileId: string, repName: st
     const periodCommission = eligibleInPeriod.reduce((sum, c) => sum + c.commission, 0)
     const periodTotal = Math.round((periodHourlyPay + periodCommission) * 100) / 100
 
+    /* Same window as the commission above — a replacement is dated by the
+       day it would have cleared, so it belongs to whichever cheque that
+       falls on, same as a signed case does. */
+    const periodReplaced = replacedCases
+      .filter(c => c.eligibleAt >= openedAt && c.eligibleAt < end)
+      .map(({ id, name, date }) => ({ id, name, date }))
+      .sort((a, b) => b.date.localeCompare(a.date))
+
     return {
       start: startStr,
       end: endStr,
@@ -335,6 +344,7 @@ export async function buildPaycheck(admin: Admin, profileId: string, repName: st
       total: periodTotal,
       dailySessions: periodDailySessions,
       eligibleCases: eligibleInPeriod.map(({ id, name, date, commission, tier, closeNumber }) => ({ id, name, date, commission, tier, closeNumber })),
+      replaced: periodReplaced,
     }
   }).reverse() // Most recent first
 

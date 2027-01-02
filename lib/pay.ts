@@ -174,6 +174,26 @@ export function currentPayPeriodStart(now = new Date()): Date {
   return currentPayPeriod(now).start
 }
 
+/* The fortnight actually being worked right now, as opposed to the one the
+   next payday pays for — those stopped being the same fortnight once pay
+   moved a week behind the work. Between Dec 26 and the night of Jan 1, the
+   next payday (Jan 1) pays for Dec 12–25, a fortnight that already closed;
+   the one in progress is Dec 26–Jan 8, paid Jan 15. A rep's own pay page
+   wants this one at the top, with Dec 12–25 folded into Previous Paychecks
+   as a closed, unpaid cheque. */
+export function payPeriodInProgress(now = new Date()): { start: Date; end: Date; payDate: Date } {
+  const dates = recentPayDates(now, 8)
+  for (let i = 1; i < dates.length; i++) {
+    const period = payPeriodFor(dates[i], dates[i - 1])
+    if (now.getTime() >= period.start.getTime() && now.getTime() < period.end.getTime()) {
+      return { ...period, payDate: dates[i] }
+    }
+  }
+  // No tiled period contains `now` (e.g. far outside the lag era) — fall
+  // back to the period of the next payday, the old behaviour.
+  return { ...currentPayPeriod(now), payDate: nextPaymentDate(now) }
+}
+
 /* Exclusive end of that fortnight.
 
    Callers used `nextPaymentDate` for this, which is only the same date

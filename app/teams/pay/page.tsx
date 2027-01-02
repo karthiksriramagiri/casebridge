@@ -41,6 +41,7 @@ interface PreviousPeriod {
   total: number
   dailySessions: DaySession[]
   eligibleCases: CaseEntry[]
+  replaced: ReplacedEntry[]
 }
 
 interface PayData {
@@ -630,6 +631,35 @@ export default function PayPage() {
                             payDate={p.payDate}
                           />
                         </div>
+
+                        {(p.replaced?.length ?? 0) > 0 && (
+                          <div className="bg-muted/40 rounded-xl border border-border overflow-hidden">
+                            <div className="px-5 py-4 border-b border-border">
+                              <h2 className="font-semibold text-muted-foreground">Replaced</h2>
+                              <p className="text-xs text-muted-foreground mt-0.5">
+                                Swapped for another case — these paid no commission and did not count toward tier.
+                              </p>
+                            </div>
+                            <div className="divide-y divide-border">
+                              {p.replaced.map(c => (
+                                <div key={c.id} className="flex items-center justify-between px-5 py-3">
+                                  <div>
+                                    <p className="text-sm font-semibold text-muted-foreground line-through">{c.name}</p>
+                                    <p className="text-xs text-muted-foreground">
+                                      Signed {c.date ? format(parseISO(c.date), 'MMM d, yyyy') : '—'}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                                      Replaced
+                                    </span>
+                                    <span className="text-sm font-semibold text-muted-foreground">{fmt$(0)}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
